@@ -270,6 +270,66 @@ input::placeholder{color:var(--muted);opacity:1}
   #themeSettings{padding-inline:2px}
   #controls button{padding-inline:4px}
 }
+/* Token totals stay independent of the session list filters. */
+#usageSummary{margin:0 0 16px;padding:18px 20px}
+.usageStrip{display:flex;align-items:center;gap:clamp(18px,3vw,48px)}
+#usageTitle,#usageToggle{display:flex;align-items:center;gap:7px}
+#usageSummary svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;color:var(--blue)}
+#usageToggle{font-size:13px;padding:7px 10px;white-space:nowrap}
+#usageToggle svg{width:15px;height:15px;color:inherit}
+#usageToggle[aria-expanded=true] svg{transform:rotate(180deg)}
+.usageIntro small{display:block;margin-top:6px}
+#usageTotals{display:grid;grid-template-columns:repeat(3,1fr);flex:1;gap:12px}
+#usageTotals>div{padding-left:clamp(16px,2.4vw,42px);border-left:1px solid var(--line)}
+#usageTotals span{font-size:13px;color:var(--secondary)}
+#usageTotals b{display:block;margin-top:3px;font:600 22px/1.25 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.3px}
+#usageNote,#usageBreakdown p,.tokenExplain{line-height:1.65;margin:10px 0 0;font-size:12px;color:var(--muted)}
+#usageNote[data-warning]{color:var(--amber)}
+#usageBreakdown{margin-top:16px}
+#usageBreakdown .scroll,.usageTableWrap{border:1px solid var(--line);border-radius:9px}
+table.usageTable{font-variant-numeric:tabular-nums}
+.usageTable th,.usageTable td{padding:9px 15px;text-align:right}
+.usageTable th{border-top:none}
+.usageTable :is(td,th):first-child{min-width:auto;text-align:left}
+.usageTable tbody tr{cursor:default}
+.usageTable tbody tr:hover{background:var(--panel-soft)}
+.usageTable .part{color:var(--muted);font-size:12px}
+.usageTable .part td:first-child{padding-left:26px}
+.usageTable .tokenTotal{font-weight:650;color:var(--accent-ink)}
+.usageCell{padding-block:6px;text-align:right}
+.tokenHeading{text-align:right}
+.tokenLink{border:none;background:transparent;padding:3px 0;font-variant-numeric:tabular-nums;text-align:right;font-weight:600}
+.tokenLink:hover{color:var(--blue);text-decoration:underline}
+.tokenLink small{font-size:12px;font-weight:400;margin-top:4px}
+#usageDetail h2{margin:19px 0 10px;font-size:15px}
+#usageDetail .usageTableWrap{overflow:auto}
+#usageDetail p{margin-top:8px}
+@media(max-width:980px){
+  #usageSummary{padding:14px 16px}
+  .usageStrip{display:grid;grid-template-columns:1fr auto;gap:14px}
+  #usageTotals{grid-row:2;grid-column:1/-1}
+  #usageTotals>div:first-child{border-left:none;padding-left:0}
+  #usageTotals b{font-size:19px}
+  #usageTitle{font-size:15px}
+}
+@media(max-width:600px){
+  #usageTotals{gap:10px}
+  #usageTotals>div{padding-left:8px}
+  #usageTotals span{font-size:12px}
+  #usageTotals b{font-size:clamp(13px,3.6vw,18px)}
+  .usageTable th,.usageTable td{padding:9px 8px;font-size:12px}
+  .usageTable .part td:first-child{padding-left:12px}
+  #usageBreakdown .usageTable :is(th,td){padding-inline:5px;font-size:11px}
+  #usageBreakdown .usageTable td:first-child{white-space:normal;min-width:64px}
+  #details{padding:0 14px 22px}
+  #usageToggle{padding:6px 8px}
+}
+@media(max-width:440px){
+  #usageTotals{display:flex;flex-direction:column;gap:0}
+  #usageTotals>div{display:flex;justify-content:space-between;align-items:center;border-left:0;border-top:1px solid var(--line);padding:7px 0}
+  #usageTotals>div:last-child{padding-bottom:0}
+  #usageTotals b{font-size:16px;margin:0}
+}
 </style>
 <header><nav><div class="flex"><img src="/codex-monitor.png" width="32" height="32" alt=""><strong>Codex Monitor</strong><small>本地管理</small></div><div id="controls" class="flex" hidden><span id="sync">正在连接</span><button id="notice">开启通知</button><button id="pause">暂停刷新</button><button id="refresh">↻ 刷新</button></div>
 <div id="themePicker">
@@ -315,12 +375,24 @@ input::placeholder{color:var(--muted);opacity:1}
 </div></div>
 <main hidden><div class="between"><h1>会话概览</h1><div class="muted" id="time"></div></div><p id="warn" hidden></p>
 <div class="stats" id="stats"></div>
+<section class="panel" id="usageSummary" aria-labelledby="usageTitle">
+  <div class="usageStrip">
+    <div class="usageIntro">
+      <h2 id="usageTitle"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8.5" ry="3.5"/><path d="M3.5 5.5v13c0 4.5 17 4.5 17 0v-13M3.5 12c0 4.5 17 4.5 17 0"/></svg>Token 用量</h2>
+      <small>全部会话 · 含归档和子代理</small>
+    </div>
+    <div id="usageTotals"></div>
+    <button id="usageToggle" class="plain" aria-expanded="false" aria-controls="usageBreakdown">用量明细<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+  </div>
+  <div id="usageBreakdown" hidden></div>
+  <p id="usageNote" class="muted" hidden></p>
+</section>
 <div class="panes"><div class="panel"><div class="between"><h2>请求重试趋势</h2><div class="flex legend" id="legend"></div><select id="period"><option value="24">近 24 小时</option><option value="6">近 6 小时</option><option value="1">近 1 小时</option></select></div><div id="chart"></div><div id="axis" class="between muted"></div></div>
 <div class="panel"><div class="between"><h2>系统资源</h2><small id="procs"></small></div><div id="resources"></div></div></div>
 <div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="客户端"><option value="">全部客户端</option><option>CLI</option><option>App</option><option>IDE / App</option><option>其他</option></select><input id="search" placeholder="搜索会话、项目或模型" aria-label="搜索会话、项目或模型"></div></div>
-<div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>客户端</th><th>模型 / 服务</th><th>重试 · 24h</th><th>最近活动</th><th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
+<div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>客户端</th><th>模型 / 服务</th><th class="tokenHeading">Token 总计</th><th>重试 · 24h</th><th>最近活动</th><th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
 <details class="panel" style="margin-top:16px"><summary style="font-weight:600;cursor:pointer" id="collab"></summary><p class="muted">来自 Collaboration/active 的文件认领记录。意外中断后记录可能仍保留。</p><div id="claims"></div></details>
-<footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 不含子代理 · 时间为本地时间</span><button id="stop">停止监控服务</button></footer></main>
+<footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 会话列表不含子代理 · 时间为本地时间</span><button id="stop">停止监控服务</button></footer></main>
 <dialog id="drawer" aria-labelledby="drawerName">
 <div class="drawerHead"><div class="between"><h2 id="drawerName">查看会话</h2><button id="close">关闭 ×</button></div>
 <div class="switcher"><button id="showChat" aria-pressed="true">对话记录</button><button id="showInfo" aria-pressed="false">会话详情</button></div></div>

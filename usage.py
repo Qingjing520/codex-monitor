@@ -1,0 +1,265 @@
+"""Local Codex usage counters. Retain numbers, never messages or raw records."""
+
+import hashlib
+import io
+import json
+import time
+from datetime import datetime
+
+import zstandard
+
+FIELDS = (
+    "total_tokens",
+    "input_tokens",
+    "output_tokens",
+    "cached_input_tokens",
+    "reasoning_output_tokens",
+)
+LABELS = ("total", "input", "output", "cached", "reasoning")
+ZERO = (0,) * len(FIELDS)
+WINDOWS = {"day": 86400, "week": 7 * 86400, "year": 365 * 86400}
+MAX_RECORD = 256 * 1024
+
+
+def number(value):
+    return value if type(value) is int and 0 <= value < 2**53 else None
+
+
+def counters(raw):
+    if not isinstance(raw, dict):
+        return None
+    values = tuple(number(raw.get(k)) for k in FIELDS)
+    if values[0] is not None:
+        return values
+    if None not in values[1:3]:
+        return (values[1] + values[2], *values[1:])
+    return None
+
+
+def combine(a, b, sign=1):
+    return tuple(
+        x + sign * y if x is not None and y is not None and x + sign * y >= 0 else None
+        for x, y in zip(a, b)
+    )
+
+
+def public(values):
+    return dict(zip(LABELS, values)) if values is not None else None
+
+
+def timestamp(value):
+    try:
+        return datetime.fromisoformat(value).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+class Series:
+    def __init__(self):
+        self.previous = ZERO
+        self.total = ZERO
+        self.last = self.at = self.created = None
+        self.partial = False
+        self.events = []
+
+    def observe(self, info, at):
+        current = counters(info.get("total_token_usage"))
+        recent = counters(info.get("last_token_usage"))
+        if current is None:
+            if recent and recent[0]:
+                self.partial = True
+            return
+        # Updates to rate limits or context size often repeat the same usage.
+        if current[0] == self.previous[0]:
+            return
+        prior = self.previous
+        self.previous = current
+        if at is not None and self.created is not None and at < self.created:
+            # A fork may contain a copy of the parent's earlier events.
+            return
+        if current[0] < prior[0]:
+            self.partial = True
+            prior = ZERO
+        if not current[0]:
+            # An empty counter after a reset is not a new model call.
+            return
+        delta = combine(current, prior, -1)
+        if recent and recent[0] == delta[0]:
+            # Keep the additional fields even after a counter format change.
+            delta = tuple(x if x is not None else y for x, y in zip(delta, recent))
+        self.total = combine(self.total, delta)
+        # A gap can represent several calls. Never put an entire lifetime
+        # counter into the period of its last call just because the file changed.
+        if recent and 0 < recent[0] < delta[0]:
+            self.partial = True
+            delta = recent
+        self.last = recent if recent and recent[0] == delta[0] else None
+        self.at = at
+        if at is None:
+            self.partial = True
+        else:
+            self.events.append((at, delta))
+
+    def scan(self, fp, tid, initial):
+        if initial:
+            first = fp.readline(16 * 1024 * 1024 + 1)
+            meta = json.loads(first)
+            if not isinstance(meta, dict) or meta.get("type") != "session_meta":
+                raise ValueError("Invalid session header")
+            payload = meta.get("payload")
+            if not isinstance(payload, dict) or payload.get("id") != tid:
+                raise ValueError("Session does not match")
+            if payload.get("forked_from_id") or payload.get("parent_thread_id"):
+                self.created = timestamp(payload.get("timestamp"))
+        complete = True
+        while line := fp.readline(MAX_RECORD):
+            complete = line.endswith(b"\n")
+            candidate = b'"token_count"' in line[:512]
+            if len(line) == MAX_RECORD and not complete:
+                while line and not line.endswith(b"\n"):
+                    line = fp.readline(MAX_RECORD)
+                complete = line.endswith(b"\n")
+                if candidate:
+                    self.partial = True
+                continue
+            if not candidate:
+                continue
+            try:
+                rec = json.loads(line)
+                if not isinstance(rec, dict) or rec.get("type") != "event_msg":
+                    continue
+                payload = rec.get("payload")
+                if (
+                    not isinstance(payload, dict)
+                    or payload.get("type") != "token_count"
+                ):
+                    continue
+                info = payload.get("info")
+                if isinstance(info, dict):
+                    self.observe(info, timestamp(rec.get("timestamp")))
+            except (ValueError, RecursionError):
+                self.partial = True
+        return complete
+
+
+def signature(fp, end):
+    start = max(0, end - 512)
+    fp.seek(start)
+    return hashlib.sha256(fp.read(end - start)).digest()
+
+
+class UsageIndex:
+    """Cache each log by identity and revision. Append-only JSONL reads use a checkpoint."""
+
+    def __init__(self):
+        self.cache = {}
+
+    def read(self, path, tid):
+        stat = path.stat()
+        revision = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        old = self.cache.get(path)
+        if old and old[0] == revision:
+            return old[2]
+        series = Series()
+        checkpoint = None
+        with path.open("rb") as fp:
+            if path.suffix == ".zst":
+                with zstandard.ZstdDecompressor().stream_reader(
+                    fp, read_across_frames=True
+                ) as reader:
+                    with io.BufferedReader(reader) as data:
+                        series.scan(data, tid, True)
+            else:
+                append = False
+                if (
+                    old
+                    and old[1]
+                    and old[0][0] == stat.st_ino
+                    and stat.st_size > old[0][1]
+                ):
+                    offset = old[0][1]
+                    if signature(fp, offset) == old[1]:
+                        # Discard the checkpoint on any failure while processing new lines.
+                        series = self.cache.pop(path)[2]
+                        append = True
+                if not append:
+                    fp.seek(0)
+                if series.scan(fp, tid, not append) and fp.tell() == stat.st_size:
+                    checkpoint = signature(fp, stat.st_size)
+        self.cache[path] = (revision, checkpoint, series)
+        return series
+
+    def report(self, records, resolve, now=None):
+        """records are trusted local DB tuples, never supplied by a browser."""
+        rows = {}
+        seen = set()
+        unique = {}
+        for root, store, tid, stored, agent, archived, db_total in records:
+            usage = None
+            if stored:
+                try:
+                    path = resolve(root, tid, stored)
+                    seen.add(path)
+                    usage = self.read(path, tid)
+                except (
+                    OSError,
+                    ValueError,
+                    RuntimeError,
+                    zstandard.ZstdError,
+                ):
+                    pass
+            stats = usage or Series()
+            total = stats.total if stats.total[0] else None
+            partial = stats.partial
+            if total is None and number(db_total):
+                # Lifetime-only fallback has no timestamp. It cannot populate a window.
+                total = (db_total, None, None, None, None)
+                partial = True
+            if not agent:
+                rows[store + "/" + tid] = dict(
+                    total=public(total),
+                    last=public(stats.last),
+                    at=int(stats.at) if stats.at is not None else None,
+                    partial=partial,
+                )
+            # Two configured homes can contain the very same session ID.
+            rank = (stats.total[0], len(stats.events), bool(total))
+            if tid not in unique or rank > unique[tid][0]:
+                unique[tid] = (rank, stats, agent, archived, partial)
+        self.cache = {p: v for p, v in self.cache.items() if p in seen}
+        if now is None:
+            now = time.time()
+        summary = {name: dict(public(ZERO), agent=0) for name in WINDOWS}
+        agents = archived = missing = partial = 0
+        for _, stats, agent, archive, incomplete in unique.values():
+            agents += int(agent)
+            archived += int(archive)
+            if not stats.events:
+                missing += 1
+            elif incomplete:
+                partial += 1
+            for at, values in stats.events:
+                age = now - at
+                if age < 0 or age >= WINDOWS["year"]:
+                    continue
+                for name, duration in WINDOWS.items():
+                    if age >= duration:
+                        continue
+                    item = summary[name]
+                    for k, n in zip(LABELS, values):
+                        if n is None:
+                            item[k] = None
+                        elif item[k] is not None:
+                            item[k] += n
+                    if agent:
+                        item["agent"] += values[0]
+        return dict(
+            now=int(now),
+            rows=rows,
+            summary=summary,
+            sessions=len(unique),
+            agents=agents,
+            archived=archived,
+            missing=missing,
+            partial=partial,
+        )

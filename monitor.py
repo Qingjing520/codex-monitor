@@ -22,11 +22,20 @@ from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from collections import defaultdict
 
-_spec = importlib.util.spec_from_file_location(
-    "monitor_history", Path(__file__).with_name("history.py")
-)
-history = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(history)
+
+def load_local_module(name):
+    spec = importlib.util.spec_from_file_location(
+        "monitor_" + name, Path(__file__).with_name(name + ".py")
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+history = load_local_module("history")
+usage = load_local_module("usage")
+usage_index = usage.UsageIndex()
+usage_lock = threading.Lock()
 
 BASE = Path(__file__).resolve().parent
 HOST = "127.0.0.1"
@@ -394,6 +403,49 @@ def stores(warnings=None):
     return {store_id(root): root for root in dict.fromkeys(p.resolve() for p in roots)}
 
 
+def usage_snapshot(now=None):
+    # Scanning large archives must never block the status or management lock.
+    with usage_lock:
+        records = []
+        warnings = []
+        for store, root in stores(warnings).items():
+            try:
+                db = dbpath(root, "state")
+                if db is None:
+                    continue
+                conn = connect(db)
+                try:
+                    fields = {
+                        col[1] for col in conn.execute("pragma table_info(threads)")
+                    }
+                    total = "tokens_used" if "tokens_used" in fields else "NULL"
+                    archived = "archived" if "archived" in fields else "0"
+                    rows = conn.execute(
+                        "select id,rollout_path,source,"
+                        + archived
+                        + ","
+                        + total
+                        + " from threads"
+                    ).fetchall()
+                finally:
+                    conn.close()
+                for tid, path, source, archived, tokens in rows:
+                    if not isinstance(tid, str) or not isinstance(
+                        path, (str, type(None))
+                    ):
+                        warnings.append("Invalid session")
+                        continue
+                    agent = "subagent" in str(source).lower()
+                    records.append(
+                        (root, store, tid, path, agent, bool(archived), tokens)
+                    )
+            except (OSError, sqlite3.Error):
+                warnings.append("Unavailable store")
+        result = usage_index.report(records, history.rollout_path, now)
+        result["unavailable"] = bool(warnings)
+        return result
+
+
 def snapshot():
     now = int(time.time())
     procs = processes()
@@ -676,9 +728,13 @@ class Handler(BaseHTTPRequestHandler):
         global last
         if not self.valid():
             return self.send_error(403)
-        if self.path == "/api/status":
+        if self.path in ("/api/status", "/api/usage"):
             if not self.authenticated():
                 return self.send_error(401)
+            if self.path == "/api/usage":
+                return self.reply(
+                    json.dumps(usage_snapshot()).encode(), "application/json"
+                )
             with lock:
                 if not last or time.time() - last["now"] >= 3:
                     last = snapshot()

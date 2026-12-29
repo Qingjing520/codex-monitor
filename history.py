@@ -132,11 +132,7 @@ def read_log(fp, tid):
     return primary or legacy, skipped
 
 
-def load_page(root, tid, stored, params):
-    query = params.get("query", "").strip().casefold()
-    before = params.get("before", "")
-    if len(query) > 256 or (before and not re.fullmatch(r"[0-9]{1,10}", before)):
-        raise HistoryError("检索参数无效。")
+def rollout_path(root, tid, stored):
     path = Path(stored.removeprefix("\\\\?\\"))
     if path.suffix == ".jsonl" and not path.is_file():
         path = Path(str(path) + ".zst")
@@ -146,7 +142,19 @@ def load_page(root, tid, stored, params):
     ) or not re.fullmatch(
         r"rollout-[\dT_-]+-" + re.escape(tid) + r"\.jsonl(?:\.zst)?", path.name
     ):
-        raise HistoryError("未能核对会话文件路径。")
+        raise ValueError("未能核对会话文件路径。")
+    return path
+
+
+def load_page(root, tid, stored, params):
+    query = params.get("query", "").strip().casefold()
+    before = params.get("before", "")
+    if len(query) > 256 or (before and not re.fullmatch(r"[0-9]{1,10}", before)):
+        raise HistoryError("检索参数无效。")
+    try:
+        path = rollout_path(root, tid, stored)
+    except ValueError as exc:
+        raise HistoryError("未能核对会话文件路径。") from exc
     with ExitStack() as stack:
         fp = stack.enter_context(path.open("rb"))
         if path.suffix == ".zst":

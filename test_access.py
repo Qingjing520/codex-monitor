@@ -36,6 +36,9 @@ class AccessTests(unittest.TestCase):
                 return_value={"now": time.time(), "rows": ["private fixture"]},
             )
         )
+        self.usage = self.enterContext(
+            patch.object(m, "usage_snapshot", return_value={"summary": {}})
+        )
         self.manage = self.enterContext(
             patch.object(m, "perform", return_value={"ok": True})
         )
@@ -111,6 +114,7 @@ class AccessTests(unittest.TestCase):
         self.assertEqual(headers["Cache-Control"], "no-store")
         for path in [
             "/api/status",
+            "/api/usage",
             "/api/prepare",
             "/api/commit",
             "/api/history",
@@ -121,6 +125,7 @@ class AccessTests(unittest.TestCase):
                     headers = {"X-Monitor-Token": token} if token else {}
                     self.assertEqual(self.request(path, **headers)[0], 401)
         self.snapshot.assert_not_called()
+        self.usage.assert_not_called()
         self.manage.assert_not_called()
         self.history.assert_not_called()
 
@@ -138,6 +143,11 @@ class AccessTests(unittest.TestCase):
         status, body, _ = self.request("/api/status", **auth)
         self.assertEqual(status, 200)
         self.assertIn(b"private fixture", body)
+        code, data, headers = self.request("/api/usage", **auth)
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(data), {"summary": {}})
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.usage.assert_called_once()
         for path in ["/api/history", "/api/prepare", "/api/commit"]:
             self.assertEqual(self.request(path, **auth)[0], 200)
         self.assertEqual(self.manage.call_count, 2)

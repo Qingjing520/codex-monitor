@@ -106,6 +106,97 @@ const pill=r=>'<span class="pill '+r.status+'">'+states[r.status]+'</span>'
 const age=t=>{let n=Math.max(0,d.now-t);return n<60?n+' 秒前':n<3600?Math.floor(n/60)+' 分钟前':n<86400?Math.floor(n/3600)+' 小时前':Math.floor(n/86400)+' 天前'}
 const key=r=>r.root+'/'+r.id
 const icons=['M4 5h16v12H4z M8 21h8 M12 17v4','M3 12h4l3-8 4 16 3-8h4','M12 3L2 21h20z M12 10v4 M12 17v.3','M4 9a8 8 0 1 1 1 9 M4 3v6h6']
+// Usage scans run separately from the status poll so a cold cache cannot delay history.
+const tokenFormat=new Intl.NumberFormat('en-US')
+const tokenNumber=n=>Number.isSafeInteger(n)&&n>=0?tokenFormat.format(n):'—'
+const periods=[['day','近 24 小时'],['week','近 7 天'],['year','近 365 天']]
+const metrics=[['total','总计'],['input','输入'],['cached','其中缓存输入'],['output','输出'],['reasoning','其中推理输出']]
+let usageData=null,usageRequest=null,usageError=false
+function tokenTable(headers,records,fields){
+  return '<table class="usageTable"><thead><tr><th>Token</th>'+headers.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+
+    fields.map(([field,label])=>{
+      const cls=field==='total'?'tokenTotal':field==='cached'||field==='reasoning'?'part':''
+      return '<tr class="'+cls+'"><td>'+label+'</td>'+records.map(r=>'<td>'+tokenNumber(r?.[field])+'</td>').join('')+'</tr>'
+    }).join('')+'</tbody></table>'
+}
+function usageOverview(){
+  const report=usageData
+  const totals=periods.map(([id])=>report?.summary[id])
+  const noUsage=report&&report.sessions===report.missing
+  $('usageTotals').innerHTML=periods.map(([id,title],i)=>{
+    const value=!report&&!usageError?'…':tokenNumber(noUsage?null:totals[i]?.total)
+    return '<div><span>'+title+'</span><b>'+value+'</b></div>'
+  }).join('')
+  const note=$('usageNote'),details=$('usageBreakdown')
+  $('usageToggle').disabled=!report
+  note.toggleAttribute('data-warning',usageError||!!report?.unavailable)
+  note.textContent=usageError?(report?'用量更新失败，暂时显示上次统计。':'暂时无法统计用量，请稍后刷新。'):
+    !report?'正在读取本机用量记录…':report.unavailable?'部分会话目录读取失败，汇总可能不完整。':
+    noUsage?'暂无可按时间统计的用量记录。':
+    report.missing||report.partial?'已统计 '+tokenNumber(report.sessions-report.missing)+' / '+tokenNumber(report.sessions)+' 个会话'+
+      (report.missing?' · '+tokenNumber(report.missing)+' 个无可用时间记录':'')+
+      (report.partial?' · '+tokenNumber(report.partial)+' 个记录不完整':''):''
+  note.hidden=!note.textContent
+  if(!report)return
+  const horizontal=details.querySelector('.scroll')?.scrollLeft||0
+  details.innerHTML='<div class="scroll">'+tokenTable(periods.map(p=>p[1]),noUsage?[null,null,null]:totals,
+    [...metrics,['agent','其中子代理']])+'</div>'+
+    '<p>统计至 '+stamp(report.now)+' · '+tokenNumber(report.sessions)+' 个会话，含 '+tokenNumber(report.archived)+' 个已归档、'+tokenNumber(report.agents)+' 个子代理。按调用时间滚动统计，不受列表筛选影响。<br>缓存输入和推理输出已计入对应项目。子代理用量包含在总计中。数据来自本机保留的记录，不代表实际费用。</p>'
+  if(horizontal)details.querySelector('.scroll').scrollLeft=horizontal
+}
+$('usageToggle').onclick=()=>{
+  const box=$('usageBreakdown')
+  box.hidden=!box.hidden
+  $('usageToggle').setAttribute('aria-expanded',String(!box.hidden))
+}
+function usageCell(id){
+  const row=usageData?.rows[id]
+  const total=!usageData&&!usageError?'…':tokenNumber(row?.total?.total)
+  const last=tokenNumber(row?.last?.total)
+  return '<button class="tokenLink" title="查看本会话的 Token 明细">'+total+'<small>最近 '+last+'</small></button>'
+}
+function usageDetail(id){
+  const info=usageData?.rows[id]
+  const when=info?.at&&info.last?'最近一次模型调用 · '+stamp(info.at):'最近一次模型调用的用量或时间未记录'
+  const msg=!usageData&&usageError?'暂时无法读取用量，请稍后刷新。':!usageData?'正在统计…':!info?.total?'没有可用的用量记录。':when+
+    (info.partial?' · 部分记录不完整':'')+'。仅统计本会话，不含独立子代理。'
+  return '<h2>Token 用量</h2><div class="usageTableWrap">'+
+    tokenTable(['本会话总计','最近一次'],[info?.total,info?.last],metrics)+
+    '</div><p class="tokenExplain">'+msg+'</p>'
+}
+async function loadUsage(){
+  if(usageRequest||!access||stopped)return
+  if(!usageData)usageOverview()
+  const ctl=usageRequest=new AbortController()
+  try{
+    const response=await localRequest('/api/usage',{signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(90000)])})
+    if(!response.ok)throw Error()
+    const report=await response.json()
+    if(!report?.summary||!report.rows)throw Error()
+    if(!access||stopped||ctl.signal.aborted)return
+    usageData=report
+    usageError=false
+  }catch{
+    if(!access||stopped||ctl.signal.aborted)return
+    usageError=true
+  }finally{usageRequest=null}
+  usageOverview()
+  for(const tr of $('rows').querySelectorAll('[data-key]')){
+    const cell=tr.querySelector('.usageCell')
+    const html=usageCell(tr.dataset.key)
+    if(cell&&cell.innerHTML!==html)cell.innerHTML=html
+  }
+  if(chosen&&$('usageDetail'))$('usageDetail').innerHTML=usageDetail(chosen)
+}
+function clearUsage(){
+  usageRequest?.abort()
+  usageData=null
+  usageError=false
+  for(const id of ['usageTotals','usageBreakdown','usageNote'])$(id).replaceChildren()
+  $('usageBreakdown').hidden=true
+  $('usageToggle').setAttribute('aria-expanded','false')
+}
+
 function overview(){
  $('collab').textContent='跨端协作 · '+d.claims.length+' 项认领'
  $('claims').innerHTML=d.claims.map(c=>'<p class="between"><span style="overflow-wrap:anywhere">'+esc(c.owner)+' · '+esc(c.task)+'</span><small>'+esc(c.project)+' · '+c.count+' 个路径 · '+esc(c.start)+'</small></p>').join('')
@@ -129,7 +220,7 @@ function render(){
  $('filters').innerHTML=Object.entries(tabs).map(([t,f])=>'<button data-tab="'+t+'" class="'+(t==tab?'on':'')+'">'+t+' '+rows.filter(f).length+'</button>').join('')
  const list=rows.filter(tabs[tab]).sort((a,b)=>tab==='已归档'?(b.archivedAt||b.last)-(a.archivedAt||a.last):Number(active(b))-Number(active(a))||b.last-a.last)
  let pages=Math.max(1,Math.ceil(list.length/10));page=Math.min(page,pages-1)
- $('rows').innerHTML=list.slice(page*10,page*10+10).map(r=>'<tr data-key="'+esc(key(r))+'"><td><em>'+esc(r.name)+'</em><small title="'+esc(r.cwd)+'">'+esc(r.cwd.split(/[\\/]/).filter(Boolean).pop()||'—')+'</small></td><td>'+pill(r)+'</td><td>'+esc(r.client)+'<small>'+(r.pid?'PID '+r.pid:'—')+'</small></td><td>'+esc(r.model)+'<small>'+esc(r.provider)+' · '+esc(r.effort)+'</small></td><td class="num '+(r.retry.length?'warm':'')+'">'+r.retry.length+'</td><td title="'+stamp(r.last)+'">'+age(r.last)+'</td><td><div class="rowActions"><button class="plain">查看</button>'+actions(r)+'</div></td></tr>').join('')
+ $('rows').innerHTML=list.slice(page*10,page*10+10).map(r=>'<tr data-key="'+esc(key(r))+'"><td><em>'+esc(r.name)+'</em><small title="'+esc(r.cwd)+'">'+esc(r.cwd.split(/[\\/]/).filter(Boolean).pop()||'—')+'</small></td><td>'+pill(r)+'</td><td>'+esc(r.client)+'<small>'+(r.pid?'PID '+r.pid:'—')+'</small></td><td>'+esc(r.model)+'<small>'+esc(r.provider)+' · '+esc(r.effort)+'</small></td><td class="usageCell">'+usageCell(key(r))+'</td><td class="num '+(r.retry.length?'warm':'')+'">'+r.retry.length+'</td><td title="'+stamp(r.last)+'">'+age(r.last)+'</td><td><div class="rowActions"><button class="plain">查看</button>'+actions(r)+'</div></td></tr>').join('')
  $('count').textContent='共 '+list.length+' 个会话 · '+(tab==='已归档'?'按归档时间排序':'未归档，进行中的会话优先')
  $('page').textContent=page+1+' / '+pages;$('prev').disabled=!page;$('next').disabled=page+1>=pages;$('empty').hidden=!!list.length
  if(chosen)detail()
@@ -141,12 +232,13 @@ function detail(){
  if($('drawer').open&&!$('chat').hidden)refreshIfUpdated(r)
  const items=[...r.events.map(([t,k])=>[t,tags[k]]),...r.retry.slice(-12).map(([t,k])=>[t,'自动重试 · '+k])]
  if(r.failed)items.push([r.failed,'请求失败'])
- $('details').innerHTML='<h2>'+esc(r.name)+'</h2>'+pill(r)+'<section>'+[['项目目录',r.cwd],['模型',r.model+' · '+r.effort],['服务商 / 来源',r.provider+' / '+r.client+' · '+r.home],['关联进程',r.pid||'未匹配到在线进程'],['最近活动',stamp(r.last)],['会话 ID',r.id]].map(([k,v])=>'<div><small>'+k+'</small>'+esc(v)+'</div>').join('')+'</section><div class="rowActions"><button id="copy">复制会话 ID</button>'+actions(r)+'</div>'+(r.blocked?'<p class="muted">'+esc(r.blocked)+'</p>':'')+'<h2>近期事件</h2>'+items.sort((a,b)=>b[0]-a[0]).map(([t,l])=>'<p class="between"><small>'+stamp(t)+'</small>'+esc(l)+'</p>').join('')+'<p class="muted">只列近期任务标记与最近 12 条重试。日志超过 3 分钟无更新时，任务可能仍在运行。重试次数不等于独立故障次数。</p>'
+ $('details').innerHTML='<h2>'+esc(r.name)+'</h2>'+pill(r)+'<div id="usageDetail">'+usageDetail(key(r))+'</div><section>'+[['项目目录',r.cwd],['模型',r.model+' · '+r.effort],['服务商 / 来源',r.provider+' / '+r.client+' · '+r.home],['关联进程',r.pid||'未匹配到在线进程'],['最近活动',stamp(r.last)],['会话 ID',r.id]].map(([k,v])=>'<div><small>'+k+'</small>'+esc(v)+'</div>').join('')+'</section><div class="rowActions"><button id="copy">复制会话 ID</button>'+actions(r)+'</div>'+(r.blocked?'<p class="muted">'+esc(r.blocked)+'</p>':'')+'<h2>近期事件</h2>'+items.sort((a,b)=>b[0]-a[0]).map(([t,l])=>'<p class="between"><small>'+stamp(t)+'</small>'+esc(l)+'</p>').join('')+'<p class="muted">只列近期任务标记与最近 12 条重试。日志超过 3 分钟无更新时，任务可能仍在运行。重试次数不等于独立故障次数。</p>'
  $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(r.id);$('copy').textContent='已复制'}catch{$('copy').textContent='请手动复制上方 ID'}}
 }
 function sync(s,off=false){$('sync').textContent=s;$('sync').className=off?'off':''}
 async function load(){
  if(loading||stopped||managing)return;loading=true
+ loadUsage()
  try{
  const res=await localRequest('/api/status',{signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error()
  const n=await res.json()
@@ -170,7 +262,14 @@ document.onclick=e=>{
  const act=e.target.closest('[data-action]')
  if(act){const row=d.rows.find(r=>key(r)===act.dataset.target);if(row&&!blockedReason(row,act.dataset.action))ask(row,act.dataset.action);return}
  const btn=e.target.closest('[data-tab]');if(btn){tab=btn.dataset.tab;page=0;if(btn.classList.contains('card')){$('source').value='';$('search').value=''}render()}
- const tr=e.target.closest('[data-key]');if(tr){chosen=tr.dataset.key;detail();$('drawer').showModal();openReader()}}
+ const tr=e.target.closest('[data-key]');if(tr){
+   chosen=tr.dataset.key
+   detail()
+   $('drawer').showModal()
+   if(e.target.closest('.usageCell')){clearChat();readerTab(false)}
+   else openReader()
+ }
+}
 $('drawer').onclose=()=>{chosen='';clearChat();$('details').replaceChildren()};$('close').onclick=()=>$('drawer').close()
 $('prev').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()}
 $('search').oninput=$('source').onchange=()=>{page=0;render()};$('period').onchange=()=>{if(d)overview()}
@@ -385,6 +484,7 @@ try{
 }catch{}
 function lockPanel(title){
  clearInterval(poll)
+ clearUsage()
  sequence++
  ticket=null
  chosen=''
