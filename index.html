@@ -1,0 +1,79 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Codex Monitor · 本地会话</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#18223a;font:14px "Segoe UI","Microsoft YaHei",sans-serif;--blue:#315bdc;--muted:#65738b;--line:#e4e9f0}button,select,input{font:inherit;color:inherit;cursor:pointer;border:1px solid #dce2eb;border-radius:8px;background:white;padding:9px 13px}button:hover,select:hover{border-color:#94adff;color:var(--blue)}button:focus-visible,input:focus-visible{outline:2px solid var(--blue)}button:disabled{opacity:.6}header{background:white;border-bottom:1px solid var(--line)}main,nav{width:min(1400px,94%);margin:auto}nav,.flex,.between,.group{display:flex;align-items:center;gap:10px}.between,nav{justify-content:space-between}nav{min-height:74px}strong{font-size:20px;font-weight:650;letter-spacing:-.6px}nav svg{background:var(--blue);border-radius:11px;padding:6px}nav small{padding:4px 8px;border-radius:5px;background:#edf2fa;color:#566780}h1{font-size:25px;letter-spacing:-.6px;margin:0}h2{font-size:16px;margin:0}main{padding:28px 0}small,.muted,footer{font-size:12px;color:var(--muted)}#sync{font-size:13px}#sync:before,.pill:before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;margin-right:7px;vertical-align:2px}#sync{color:#07815f}#sync.off{color:#af550e}.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin:20px 0 16px}.panel,.card{background:white;border:1px solid var(--line);border-radius:14px;box-shadow:0 2px 4px #14275004}.card{padding:17px 20px;text-align:left;position:relative}.card b{font-size:30px;display:block;margin:5px 0;font-weight:600;font-variant-numeric:tabular-nums}.card i{position:absolute;right:18px;top:16px;font-style:normal;display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:var(--bg);color:var(--fg)}.card span{color:#53617a;font-size:13px}.panes{display:grid;grid-template-columns:2.1fr 1fr;gap:16px}.panel{padding:20px;min-width:0}.legend{font-size:12px;color:var(--muted);gap:14px}.legend b{color:#273751}.legend i{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:2px}#chart{display:flex;height:130px;gap:4px;align-items:end;background:repeating-linear-gradient(to top,#edf0f6 0 1px,transparent 1px 25%);margin:16px 0 6px}.bar{display:flex;flex:1;flex-direction:column-reverse;justify-content:flex-start;height:100%;border-radius:4px;overflow:hidden;position:relative}.bar:hover{background:#f1f5ff}.bar i{min-height:2px}.bar i:last-child{border-radius:4px 4px 0 0}.meter{margin:17px 0 0}.meter b{font:600 13px Consolas,monospace}.track{height:6px;background:#eef1f6;border-radius:6px;margin-top:8px;overflow:hidden}.track div{height:100%;border-radius:6px;transition:width .4s}.sessions{padding:0;margin-top:16px;overflow:hidden}.tools{padding:17px 20px;flex-wrap:wrap}.group{flex-wrap:wrap;gap:7px}.group button{background:#f1f4f8;font-size:13px;border-color:transparent;padding:7px 12px;color:#576781}.group button.on{background:#e7eeff;color:#2550c9;font-weight:600}input,select{font-size:13px;padding:8px 10px;min-width:0}input{cursor:text;width:205px}select{max-width:175px}.scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left;font-size:13px}td,th{padding:13px 18px;border-top:1px solid #ebeff5}th{font-size:12px;background:#f8fafc;color:#66748c;font-weight:500}td:first-child{min-width:195px;max-width:330px}td em,td small{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;font-style:normal}td em{font-weight:600;font-size:14px}td small{margin-top:4px}tbody tr{cursor:pointer}tbody tr:hover{background:#f7faff}.pill{font-size:12px;padding:5px 10px;border-radius:20px;background:#f0f3f7;color:#657086;display:inline-block}.busy{background:#dcf7ec;color:#08785b}.retry,.quiet{background:#fff2da;color:#ab5800}.failed{background:#ffebed;color:#c33243}.done,.recent{background:#ebf1ff;color:#385fc6}.num{font:14px Consolas,monospace}.warm{color:#bd5816}.end{padding:14px 20px;border-top:1px solid var(--line)}#warn{color:#ab4800}footer{margin-top:20px;line-height:1.8}dialog{margin:0 0 0 auto;height:100%;max-height:100%;width:min(465px,100%);padding:25px;border:0;color:inherit;overflow:auto}dialog::backdrop{background:#111e3e50}dialog p{overflow-wrap:anywhere;line-height:1.7}dialog h2{margin:22px 0 12px}dialog section{background:#f5f8fc;border-radius:12px;padding:14px;margin:16px 0;overflow-wrap:anywhere}dialog section div{margin:7px 0}dialog section small{display:block}#empty{text-align:center;padding:35px;color:#65738b}#stop{font-size:12px;padding:6px 10px}#notice{max-width:200px}.plain{padding:6px 10px;font-size:12px}#toast{position:fixed;bottom:25px;left:50%;transform:translateX(-50%);background:#192941;color:white;padding:12px 18px;border-radius:9px;z-index:4}
+@media(max-width:950px){.stats{grid-template-columns:1fr 1fr}.panes{grid-template-columns:1fr}nav small{display:none}.between,nav{flex-wrap:wrap}nav{padding:12px 0}.panel{padding:15px}.sessions{padding:0}.tools{padding:13px}.card{padding:12px}.card i{display:none}.stats{gap:9px}.legend{gap:7px}.flex{flex-wrap:wrap}#chart{gap:2px}input{width:160px}select{max-width:145px}nav button{font-size:12px;padding:7px}#sync{font-size:12px}}
+button.danger{color:#b1273a}button.danger:hover{background:#fff1f2;border-color:#e69ba5}
+button:disabled,button:disabled:hover{cursor:not-allowed;color:#8691a5;background:#f4f6fa;border-color:#e2e6ef}
+.rowActions{display:flex;gap:6px;align-items:center}#rows td:last-child{width:1%;padding-left:8px}
+#confirmBox{margin:auto;max-height:92vh;width:min(455px,94vw);height:fit-content;border-radius:17px;padding:26px;box-shadow:0 22px 66px #17223930}
+#confirmBox h2{margin:0 0 14px;font-size:20px}#confirmBox p{line-height:1.65}
+#confirmBox section{padding:15px}#who{font-size:16px;font-weight:600}
+#where,#identifier{display:block;margin-top:7px;white-space:normal}
+#askButtons{justify-content:flex-end;margin-top:24px;gap:10px}
+#apply:not(:disabled){background:#315bdc;color:white;border-color:transparent}
+#apply.danger:not(:disabled){background:#b92438}
+#askError{color:#a32331;font-size:13px}#hint{color:#545f72}
+#confirmBox[open]{animation:appear .14s ease-out}
+@keyframes appear{from{opacity:.5;transform:translateY(6px)}}
+#filters [data-tab="已归档"]{border:1px solid #d5deef}
+@media(max-width:740px){td,th{padding:11px}#drawer .rowActions{flex-wrap:wrap}}
+#drawer{padding:0;width:min(740px,100%);overflow:hidden;max-width:100%;background:white}
+#drawer[open]{display:flex;flex-direction:column}
+#drawer [hidden]{display:none!important}
+.drawerHead{padding:18px 22px 0;border-bottom:1px solid var(--line)}
+.drawerHead .between{flex-wrap:nowrap}
+.drawerHead h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;line-height:1.6}
+#close{flex-shrink:0}
+.switcher{display:flex;gap:24px;margin-top:12px}
+.switcher button{border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--muted);padding:9px 2px}
+.switcher button[aria-pressed=true]{border-color:var(--blue);color:var(--blue);font-weight:600}
+#details{overflow:auto;padding:0 22px 24px}
+#chat{display:flex;flex:1;flex-direction:column;min-height:0}
+.historyTools{padding:14px 22px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.historyTools input[type=search]{flex:1;min-width:110px;font-size:14px}
+.historyTools label{display:flex;align-items:center;font-size:13px;color:#576781;gap:6px;cursor:pointer}
+.historyTools input[type=checkbox]{width:auto;margin:0;accent-color:var(--blue)}
+#stream{background:#f5f7fb;padding:16px 22px 20px;overflow:auto;overflow-anchor:none;overscroll-behavior:contain;flex:1;border-block:1px solid var(--line)}
+#earlier{display:block;margin:0 auto 15px;font-size:13px;color:var(--blue)}
+#chatStatus{font-size:13px;color:var(--muted);text-align:center;margin:20px 0;line-height:1.9}
+.message{display:flex;flex-direction:column;align-items:flex-start;margin-bottom:22px}
+.message:last-child{margin-bottom:0}
+.message.user{align-items:flex-end}
+.byline{display:flex;align-items:center;gap:9px;margin:0 3px 6px;font-size:13px}
+.byline button{padding:1px 4px;background:transparent;border-color:transparent;color:#677692;font-size:12px}
+.byline button:hover{color:var(--blue);background:white;border-color:var(--line)}
+.byline b{color:#2649ab}
+.byline time{font-size:12px;color:#71819a}
+.bubble{background:white;border:1px solid #e3e8f2;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%;padding:13px 17px;line-height:1.78;border-radius:4px 14px 14px 14px;font-size:14px}
+.user .bubble{background:#e6eeff;border-color:#dbe6ff;border-radius:14px 4px 14px 14px;max-width:92%}
+.progress .bubble{color:#51617b;background:transparent;padding:3px 10px;border:none;border-left:3px solid #bdcbea;border-radius:0;font-size:13px}
+.progress .byline b{color:#67768e}
+.bubble pre{font:13px/1.65 Consolas,monospace;overflow:auto;padding:14px;border-radius:8px;background:#192640;color:#f0f5ff;tab-size:4;white-space:pre;margin:6px 0}
+.bubble mark{background:#ffe595;color:#3d330b;border-radius:2px}
+#chatFoot{padding:12px 22px;gap:8px}#chatFoot small{flex:1}
+#latest{color:var(--blue)}
+@media(max-width:550px){.historyTools{padding:10px 14px;gap:8px}.drawerHead{padding:12px 14px 0}#stream{padding:14px 12px}.bubble{padding:10px 12px}#chatFoot{padding:10px 14px}.byline{gap:5px}.byline time{font-size:11px}}
+</style>
+<header><nav><div class="flex"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l4-9 4 18 4-9h4"/></svg><strong>Codex Monitor</strong><small>本地管理</small></div><div class="flex"><span id="sync">正在连接</span><button id="notice">开启通知</button><button id="pause">暂停刷新</button><button id="refresh">↻ 刷新</button></div></nav></header>
+<main><div class="between"><h1>会话概览</h1><div class="muted" id="time"></div></div><p id="warn" hidden></p>
+<div class="stats" id="stats"></div>
+<div class="panes"><div class="panel"><div class="between"><h2>请求重试趋势</h2><div class="flex legend" id="legend"></div><select id="period"><option value="24">近 24 小时</option><option value="6">近 6 小时</option><option value="1">近 1 小时</option></select></div><div id="chart"></div><div id="axis" class="between muted"></div></div>
+<div class="panel"><div class="between"><h2>系统资源</h2><small id="procs"></small></div><div id="resources"></div></div></div>
+<div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="客户端"><option value="">全部客户端</option><option>CLI</option><option>App</option><option>IDE / App</option><option>其他</option></select><input id="search" placeholder="搜索会话、项目或模型" aria-label="搜索会话、项目或模型"></div></div>
+<div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>客户端</th><th>模型 / 服务</th><th>重试 · 24h</th><th>最近活动</th><th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
+<details class="panel" style="margin-top:16px"><summary style="font-weight:600;cursor:pointer" id="collab"></summary><p class="muted">来自 Collaboration/active 的文件认领记录。意外中断后记录可能仍保留。</p><div id="claims"></div></details>
+<footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 不含子代理 · 时间为本地时间</span><button id="stop">停止监控服务</button></footer></main>
+<dialog id="drawer" aria-labelledby="drawerName">
+<div class="drawerHead"><div class="between"><h2 id="drawerName">查看会话</h2><button id="close">关闭 ×</button></div>
+<div class="switcher"><button id="showChat" aria-pressed="true">对话记录</button><button id="showInfo" aria-pressed="false">会话详情</button></div></div>
+<div id="chat">
+<div class="historyTools"><input id="findText" type="search" maxlength="120" placeholder="搜索此对话" autocomplete="off" aria-label="搜索此对话">
+<label><input type="checkbox" id="progressCheck" checked>显示进度</label><button class="plain" id="refreshChat">刷新</button></div>
+<div id="stream" tabindex="0" aria-label="消息列表"><button id="earlier" hidden>加载更早的消息</button><div id="chatStatus" role="status" hidden></div><div id="messages"></div></div>
+<div class="between" id="chatFoot"><small id="summary"></small><button id="latest" class="plain">回到最新</button></div>
+</div><div id="details" hidden></div></dialog><dialog id="confirmBox" aria-labelledby="askTitle" aria-describedby="hint">
+<h2 id="askTitle"></h2><p id="hint"></p>
+<section><div id="who"></div><small id="where"></small><small id="identifier"></small></section>
+<p id="askError" role="alert" hidden></p>
+<div id="askButtons" class="flex"><button id="cancel" autofocus>取消</button><button id="apply" disabled>确认</button></div>
+</dialog><div id="toast" role="status" hidden></div><script src="/app.js"></script></html>

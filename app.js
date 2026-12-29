@@ -1,0 +1,267 @@
+const $=x=>document.getElementById(x),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+const states={archived:'已归档',busy:'执行中',recent:'近期活动',quiet:'长时间无更新',done:'本轮完成',retry:'重试中',failed:'请求异常',offline:'未确认在线',stop:'已中断'}
+const tags={task_started:'任务开始',task_complete:'本轮完成',user_message:'收到输入',turn_aborted:'任务中断',error:'错误事件'}
+const fmt=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),stamp=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false})
+const active=r=>['busy','recent','retry','quiet'].includes(r.status),alerting=r=>['quiet','retry','failed'].includes(r.status)
+const tabs={'全部':r=>!r.archived,'进行中':active,'需关注':alerting,'有重试':r=>!r.archived&&r.retry.length,'已结束':r=>['done','stop'].includes(r.status),'已归档':r=>r.archived}
+let d,tab='全部',page=0,chosen='',paused=false,loading=false,timer,stopped=false
+let notify=localStorage.notify==='on'&&window.Notification?.permission==='granted'
+function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,4500)}
+const pill=r=>'<span class="pill '+r.status+'">'+states[r.status]+'</span>'
+const age=t=>{let n=Math.max(0,d.now-t);return n<60?n+' 秒前':n<3600?Math.floor(n/60)+' 分钟前':n<86400?Math.floor(n/3600)+' 小时前':Math.floor(n/86400)+' 天前'}
+const key=r=>r.root+'/'+r.id
+const icons=['M4 5h16v12H4z M8 21h8 M12 17v4','M3 12h4l3-8 4 16 3-8h4','M12 3L2 21h20z M12 10v4 M12 17v.3','M4 9a8 8 0 1 1 1 9 M4 3v6h6']
+function overview(){
+ $('collab').textContent='跨端协作 · '+d.claims.length+' 项认领'
+ $('claims').innerHTML=d.claims.map(c=>'<p class="between"><span style="overflow-wrap:anywhere">'+esc(c.owner)+' · '+esc(c.task)+'</span><small>'+esc(c.project)+' · '+c.count+' 个路径 · '+esc(c.start)+'</small></p>').join('')
+
+ const all=d.rows.filter(r=>!r.archived),tries=all.flatMap(r=>r.retry)
+ $('stats').innerHTML=[['主会话',all.length,'未归档 · 全部项目','#3b60df','#edf2ff'],['进行中',all.filter(active).length,'含重试和长时间无更新','#008969','#e1f8f0'],['需关注',all.filter(alerting).length,'异常、重试或无更新','#c46513','#fff3df'],['自动重试',tries.length,'过去 24 小时 · 次','#794ad7','#f3edff']].map(([label,n,sub,fg,bg],i)=>'<button class="card" data-tab="'+Object.keys(tabs)[i]+'" style="--fg:'+fg+';--bg:'+bg+'"><span>'+label+'</span><i><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[i]+'"/></svg></i><b>'+n+'</b><small>'+sub+'</small></button>').join('')
+ const sec=+$('period').value*3600,start=d.now-sec, bins=Array.from({length:36},()=>[0,0,0]),cols=['#486ce6','#ed9350','#a6b6d6'],labels=['502','503','其他']
+ for(const [t,c] of tries)if(t>=start)bins[Math.min(35,Math.floor((t-start)*36/sec))][c=='502'?0:c=='503'?1:2]++
+ const sum=b=>b.reduce((x,y)=>x+y,0),max=Math.max(1,...bins.map(sum))
+ $('legend').innerHTML=labels.map((l,k)=>'<span><i style="background:'+cols[k]+'"></i>'+l+' <b>'+sum(bins.map(b=>b[k]))+'</b></span>').join('')
+ $('chart').innerHTML=bins.map((b,j)=>'<div class="bar" title="'+fmt(start+sec*j/36)+' – '+fmt(start+sec*(j+1)/36)+' · '+labels.map((l,k)=>l+' × '+b[k]).join(' / ')+'">'+b.map((v,k)=>v?'<i style="height:'+v/max*96+'%;background:'+cols[k]+'"></i>':'').join('')+'</div>').join('')
+ $('axis').innerHTML=[0,1,2,3,4].map(k=>'<span>'+fmt(start+k*sec/4).slice(0,5)+'</span>').join('')
+ $('procs').textContent=d.processes+' 个 Codex 进程'
+ const g=d.gpu
+ $('resources').innerHTML=[['CPU',d.cpu],['内存',d.ram],['GPU 0',g?.[0]],['显存',g?g[1]/g[2]*100:null,g?(g[1]/1024).toFixed(1)+' / '+(g[2]/1024).toFixed(1)+' GB':null]].map(([label,n,txt],i)=>'<div class="meter"><div class="between"><small>'+label+'</small><b>'+(txt??(n==null?'不可用':Math.round(n)+'%'))+'</b></div><div class="track"><div style="width:'+(n||0)+'%;background:'+(n>90?'#ed9350':['#4066dd','#7697f8','#12987c','#49b7a0'][i])+'"></div></div></div>').join('')
+}
+function render(){
+ if(!d)return
+ const q=$('search').value.trim().toLowerCase(),src=$('source').value
+ const rows=d.rows.filter(r=>(!src||r.client===src)&&[r.name,r.cwd,r.model,r.provider,r.id,r.pid].join(' ').toLowerCase().includes(q))
+ $('filters').innerHTML=Object.entries(tabs).map(([t,f])=>'<button data-tab="'+t+'" class="'+(t==tab?'on':'')+'">'+t+' '+rows.filter(f).length+'</button>').join('')
+ const list=rows.filter(tabs[tab]).sort((a,b)=>tab==='已归档'?(b.archivedAt||b.last)-(a.archivedAt||a.last):Number(active(b))-Number(active(a))||b.last-a.last)
+ let pages=Math.max(1,Math.ceil(list.length/10));page=Math.min(page,pages-1)
+ $('rows').innerHTML=list.slice(page*10,page*10+10).map(r=>'<tr data-key="'+esc(key(r))+'"><td><em>'+esc(r.name)+'</em><small title="'+esc(r.cwd)+'">'+esc(r.cwd.split(/[\\/]/).filter(Boolean).pop()||'—')+'</small></td><td>'+pill(r)+'</td><td>'+esc(r.client)+'<small>'+(r.pid?'PID '+r.pid:'—')+'</small></td><td>'+esc(r.model)+'<small>'+esc(r.provider)+' · '+esc(r.effort)+'</small></td><td class="num '+(r.retry.length?'warm':'')+'">'+r.retry.length+'</td><td title="'+stamp(r.last)+'">'+age(r.last)+'</td><td><div class="rowActions"><button class="plain">查看</button>'+actions(r)+'</div></td></tr>').join('')
+ $('count').textContent='共 '+list.length+' 个会话 · '+(tab==='已归档'?'按归档时间排序':'未归档，进行中的会话优先')
+ $('page').textContent=page+1+' / '+pages;$('prev').disabled=!page;$('next').disabled=page+1>=pages;$('empty').hidden=!!list.length
+ if(chosen)detail()
+}
+function detail(){
+ const r=d.rows.find(v=>key(v)==chosen)
+ if(!r){$('drawer').close();return}
+ $('drawerName').textContent=r.name
+ if($('drawer').open&&!$('chat').hidden)refreshIfUpdated(r)
+ const items=[...r.events.map(([t,k])=>[t,tags[k]]),...r.retry.slice(-12).map(([t,k])=>[t,'自动重试 · '+k])]
+ if(r.failed)items.push([r.failed,'请求失败'])
+ $('details').innerHTML='<h2>'+esc(r.name)+'</h2>'+pill(r)+'<section>'+[['项目目录',r.cwd],['模型',r.model+' · '+r.effort],['服务商 / 来源',r.provider+' / '+r.client+' · '+r.home],['关联进程',r.pid||'未匹配到在线进程'],['最近活动',stamp(r.last)],['会话 ID',r.id]].map(([k,v])=>'<div><small>'+k+'</small>'+esc(v)+'</div>').join('')+'</section><div class="rowActions"><button id="copy">复制会话 ID</button>'+actions(r)+'</div>'+(r.blocked?'<p class="muted">'+esc(r.blocked)+'</p>':'')+'<h2>近期事件</h2>'+items.sort((a,b)=>b[0]-a[0]).map(([t,l])=>'<p class="between"><small>'+stamp(t)+'</small>'+esc(l)+'</p>').join('')+'<p class="muted">只列近期任务标记与最近 12 条重试。日志超过 3 分钟无更新时，任务可能仍在运行。重试次数不等于独立故障次数。</p>'
+ $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(r.id);$('copy').textContent='已复制'}catch{$('copy').textContent='请手动复制上方 ID'}}
+}
+function sync(s,off=false){$('sync').textContent=s;$('sync').className=off?'off':''}
+async function load(){
+ if(loading||stopped||managing)return;loading=true
+ try{
+ const res=await fetch('/api/status',{signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error()
+ const n=await res.json()
+ if(notify&&d)for(const r of n.rows){
+  const old=d.rows.find(x=>key(x)===key(r))
+  if(old&&!r.archived&&active(old)&&old.status!==r.status&&['done','failed','quiet','stop','retry'].includes(r.status)){
+   try{new Notification('Codex · '+states[r.status],{body:r.client+' · '+r.id.slice(0,8),tag:r.id})}catch{}
+  }
+ }
+ d=n;overview();render();$('warn').hidden=!d.warnings.length;$('warn').textContent=d.warnings.join(' · ')
+ $('time').textContent='最近更新 '+stamp(d.now);sync(paused?'已暂停':'监控中',paused)
+ }catch{sync('连接中断',true);$('warn').hidden=false;$('warn').textContent='无法连接本地服务，保留上次结果。请检查 Codex Monitor 是否运行。'}
+ finally{loading=false}
+}
+document.onclick=e=>{
+ const act=e.target.closest('[data-action]')
+ if(act){const row=d.rows.find(r=>key(r)===act.dataset.target);if(row&&!row.blocked)ask(row,act.dataset.action);return}
+ const btn=e.target.closest('[data-tab]');if(btn){tab=btn.dataset.tab;page=0;if(btn.classList.contains('card')){$('source').value='';$('search').value=''}render()}
+ const tr=e.target.closest('[data-key]');if(tr){chosen=tr.dataset.key;detail();$('drawer').showModal();openReader()}}
+$('drawer').onclose=()=>{chosen='';clearChat();$('details').replaceChildren()};$('close').onclick=()=>$('drawer').close()
+$('prev').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()}
+$('search').oninput=$('source').onchange=()=>{page=0;render()};$('period').onchange=()=>{if(d)overview()}
+$('refresh').onclick=load;$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续刷新':'暂停刷新';if(paused)sync('已暂停',true);else load()}
+function button(){$('notice').textContent=notify?'关闭通知':'开启通知'}
+$('notice').onclick=async()=>{if(!notify&&(!window.Notification||await Notification.requestPermission()!=='granted'))return toast('浏览器未允许通知');notify=!notify;localStorage.notify=notify?'on':'off';button();toast(notify?'页面开启时通知会话状态变化':'已关闭通知')}
+$('stop').onclick=async()=>{if(!confirm('停止本地监控服务？不会结束 Codex 任务。'))return
+ try{const r=await fetch('/stop',{method:'POST',headers:{'X-Monitor':'stop'}});if(!r.ok)throw Error();stopped=true;sync('服务已停止',true);$('warn').hidden=false;$('warn').textContent='双击桌面 Codex Monitor 可重新启动服务。';for(const id of ['pause','refresh','stop'])$(id).disabled=true}catch{toast('未能停止，请检查连接')}}
+
+let managing=false, ticket=null, writing=false, sequence=0
+const verbs={archive:'归档',unarchive:'恢复',delete:'永久删除'}
+function actions(r){
+ const action=r.archived?'unarchive':'archive'
+ const attrs=' data-target="'+esc(key(r))+'" '+(r.blocked?'disabled title="'+esc(r.blocked)+'"':'')
+ return '<button class="plain" data-action="'+action+'"'+attrs+'>'+verbs[action]+'</button><button class="plain danger" data-action="delete"'+attrs+'>删除</button>'
+}
+async function post(path,payload){
+ const res=await fetch('/api/'+path,{method:'POST',headers:{'X-Monitor':'manage','Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(42000)})
+ const data=await res.json()
+ if(!res.ok)throw Error(data.error||'操作未完成，请刷新核对。')
+ return data
+}
+function message(s){$('askError').hidden=false;$('askError').textContent=s}
+function check(){
+ $('apply').disabled=writing||!ticket
+}
+async function ask(row,action){
+ if(managing||stopped)return
+ const serial=++sequence
+ managing=true;ticket=null
+ const del=action==='delete'
+ $('askTitle').textContent=verbs[action]+'这条会话？'
+ $('hint').textContent=del?'将通过 Codex 永久删除此会话，无法从归档恢复。若只想移出列表，请选择归档。':action==='archive'?'会话将移至「已归档」，可随时从那里恢复。':'会话将移回未归档列表，不会自动继续执行。'
+ $('who').textContent=row.name
+ $('where').textContent=row.client+' · '+row.home+' · '+row.cwd
+ $('identifier').textContent=row.id
+ $('askError').hidden=true;$('apply').disabled=true
+ $('apply').className=del?'danger':''
+ $('apply').textContent='正在核对…'
+ $('confirmBox').showModal()
+ try{
+  const t=await post('prepare',{root:row.root,id:row.id,action,version:row.version})
+  if(serial!==sequence)return
+  if(t.id!==row.id||t.action!==action)throw Error('会话不匹配，请重新选择。')
+  ticket=t
+  $('apply').textContent='确认'+verbs[action]
+  check()
+ }catch(e){if(serial===sequence){message(e.message);$('apply').textContent='不可操作'}}
+}
+function dismiss(){
+ if(writing)return
+ sequence++;ticket=null;managing=false;$('confirmBox').close()
+}
+$('confirmBox').oncancel=e=>{e.preventDefault();dismiss()}
+$('cancel').onclick=dismiss
+$('apply').onclick=async()=>{
+ if(writing||!ticket||$('apply').disabled)return
+ writing=true;$('cancel').disabled=true;$('apply').disabled=true;$('apply').textContent='正在处理…'
+ const {id,action,token}=ticket
+ ticket=null
+ try{
+  const out=await post('commit',{id,action,token})
+  if(!out.ok)throw Error('请刷新核对结果。')
+  writing=false;dismiss()
+  if($('drawer').open)$('drawer').close()
+  toast(action==='archive'?'已归档，可在「已归档」中恢复':action==='delete'?'会话已永久删除':'会话已恢复至「全部」')
+  await load()
+ }catch(e){
+  message(e.name==='TimeoutError'||e.name==='TypeError'?'未能确认操作结果，请刷新核对。不会自动重试。':e.message)
+  $('apply').textContent='请重新选择'
+ }finally{writing=false;$('cancel').disabled=false}
+}
+button();load();setInterval(()=>{if(!paused)load()},5000)
+let chatAbort,searchDelay,chatVersion='',earliest=null,readerBusy=false
+function clearChat(){
+ clearTimeout(searchDelay);chatAbort?.abort();chatAbort=null
+ readerBusy=false;chatVersion='';earliest=null
+ $('findText').value='';$('messages').replaceChildren();$('summary').textContent=''
+ $('earlier').hidden=true;$('chatStatus').hidden=true;$('latest').textContent='回到最新'
+}
+function openReader(){
+ clearChat()
+ readerTab(true)
+}
+function readerTab(chat){
+ $('showChat').setAttribute('aria-pressed',String(chat))
+ $('showInfo').setAttribute('aria-pressed',String(!chat))
+ $('details').hidden=chat;$('chat').hidden=!chat
+ if(chat){
+  const row=d.rows.find(r=>key(r)===chosen)
+  if(row&&chatVersion!==row.version)readChat()
+ }
+}
+function refreshIfUpdated(row){
+ if(chatVersion===row.version||readerBusy||!chatVersion||stopped)return
+ const box=$('stream')
+ if($('findText').value||box.scrollHeight-box.clientHeight-box.scrollTop>65||window.getSelection()?.toString()){
+  $('latest').textContent='查看更新 ↓'
+ }else readChat('auto')
+}
+function chatNotice(text){
+ $('chatStatus').textContent=text;$('chatStatus').hidden=!text
+}
+function textWithMarks(node,text,query){
+ if(!query){node.textContent=text;return}
+ const rx=new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'giu')
+ let i=0,found,count=0
+ while((found=rx.exec(text))&&count++<500){
+  node.append(text.slice(i,found.index))
+  const mark=document.createElement('mark')
+  mark.textContent=found[0];node.append(mark);i=rx.lastIndex
+ }
+ node.append(text.slice(i))
+}
+function bubble(msg,q){
+ const el=document.createElement('article')
+ el.className='message '+msg.role+(msg.progress?' progress':'')
+ const line=document.createElement('div')
+ line.className='byline'
+ const author=document.createElement('b'),time=document.createElement('time'),copy=document.createElement('button')
+ author.textContent=msg.role==='user'?'你':msg.progress?'Codex · 进度':'Codex'
+ time.textContent=msg.ts?stamp(msg.ts):''
+ copy.textContent='复制'
+ copy.onclick=async()=>{
+  try{await navigator.clipboard.writeText(msg.text);copy.textContent='已复制'}
+  catch{copy.textContent='请手动复制'}
+  setTimeout(()=>copy.textContent='复制',1800)
+ }
+ line.append(author,time,copy)
+ const body=document.createElement('div');body.className='bubble'
+ const fence=String.fromCharCode(96).repeat(3)
+ const pieces=msg.text.split(fence)
+ pieces.forEach((part,i)=>{
+  const code=i%2===1&&i!==pieces.length-1
+  const node=document.createElement(code?'pre':'span')
+  textWithMarks(node,code?part.replace(/^[\w+.-]*\r?\n/,'').replace(/\r?\n$/,''):i%2?fence+part:part,q)
+  body.append(node)
+ })
+ el.append(line,body)
+ return el
+}
+async function readChat(mode='latest'){
+ const row=d?.rows.find(r=>key(r)===chosen)
+ if(!row||!$('drawer').open||stopped)return
+ const older=mode==='older',automatic=mode==='auto'
+ clearTimeout(searchDelay)
+ chatAbort?.abort()
+ const ctl=chatAbort=new AbortController()
+ readerBusy=true;$('earlier').disabled=true
+ const q=$('findText').value.trim()
+ const opts={root:row.root,id:row.id,before:older?String(earliest):'',query:q,progress:$('progressCheck').checked?'show':'hide'}
+ if(!older&&!automatic){
+  $('messages').replaceChildren();$('earlier').hidden=true
+  $('summary').textContent='';chatNotice('正在读取本地对话…')
+ }
+ try{
+  const response=await fetch('/api/history',{method:'POST',headers:{'Content-Type':'application/json','X-Monitor':'history'},body:JSON.stringify(opts),signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(20000)])})
+  const out=await response.json()
+  if(ctl.signal.aborted||key(row)!==chosen)return
+  if(!response.ok)throw Error(out.error||'读取失败，请重试。')
+  const box=$('stream'),beforeHeight=box.scrollHeight,prevTop=box.scrollTop
+  if(automatic&&(beforeHeight-box.clientHeight-prevTop>65||window.getSelection()?.toString())){
+   $('latest').textContent='查看更新 ↓';return
+  }
+  const frag=document.createDocumentFragment()
+  for(const msg of out.messages)frag.append(bubble(msg,q))
+  if(older)$('messages').prepend(frag)
+  else $('messages').replaceChildren(frag)
+  earliest=out.messages[0]?.no??null
+  $('earlier').hidden=!out.more
+  chatNotice(!out.total?'这条会话还没有可显示的消息。':!out.matched?'没有匹配的消息。':'')
+  const shown=$('messages').childElementCount
+  $('summary').textContent=(q?'搜索结果 ':'已显示 ')+shown+' / '+out.matched+' 条'+(out.skipped?' · 部分记录无法读取':'')
+  $('latest').textContent='回到最新'
+  chatVersion=row.version
+  box.scrollTop=older?prevTop+box.scrollHeight-beforeHeight:box.scrollHeight
+ }catch(e){
+  if(ctl.signal.aborted)return
+  if(!older)$('messages').replaceChildren()
+  $('summary').textContent='读取失败，请刷新'
+  chatNotice(e.name==='Error'?e.message:'无法读取记录，请检查本地服务。')
+ }finally{
+  if(chatAbort===ctl){readerBusy=false;$('earlier').disabled=false}
+ }
+}
+$('showChat').onclick=()=>readerTab(true)
+$('showInfo').onclick=()=>readerTab(false)
+$('refreshChat').onclick=()=>readChat()
+$('progressCheck').onchange=()=>readChat()
+$('earlier').onclick=()=>readChat('older')
+$('latest').onclick=()=>{$('findText').value='';readChat()}
+$('findText').oninput=()=>{
+ clearTimeout(searchDelay);chatAbort?.abort();searchDelay=setTimeout(()=>readChat(),270)
+}
