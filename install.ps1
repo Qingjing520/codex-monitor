@@ -37,13 +37,24 @@ if (-not $NoShortcut) {
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')
     $pythonw = Join-Path $venv 'Scripts\pythonw.exe'
     $arguments = '-I "{0}"' -f (Join-Path $PSScriptRoot 'monitor.py')
+    $icon = (Join-Path $PSScriptRoot 'codex-monitor.ico') + ',0'
+    $legacyIcon = Join-Path $env:SystemRoot 'System32\perfmon.exe'
     $shell = New-Object -ComObject WScript.Shell
     for ($number = 1; ; $number++) {
         $name = if ($number -eq 1) { 'Codex Monitor.lnk' } else { "Codex Monitor ($number).lnk" }
         $shortcutPath = Join-Path $desktop $name
         if (Test-Path -LiteralPath $shortcutPath) {
             $existing = $shell.CreateShortcut($shortcutPath)
-            if ($existing.TargetPath -eq $pythonw -and $existing.Arguments -eq $arguments) { break }
+            if ($existing.TargetPath -eq $pythonw -and $existing.Arguments -ceq $arguments) {
+                # Only replace an unset icon or the previous installer default.
+                $oldIcon = [Environment]::ExpandEnvironmentVariables([string]$existing.IconLocation)
+                $oldIcon = ($oldIcon -replace ',\s*0\s*$', '').Trim().Trim('"')
+                if (-not $oldIcon -or $oldIcon -eq $legacyIcon) {
+                    $existing.IconLocation = $icon
+                    $existing.Save()
+                }
+                break
+            }
             continue
         }
         $shortcut = $shell.CreateShortcut($shortcutPath)
@@ -51,7 +62,7 @@ if (-not $NoShortcut) {
         $shortcut.Arguments = $arguments
         $shortcut.WorkingDirectory = $PSScriptRoot
         $shortcut.Description = 'Codex Monitor'
-        $shortcut.IconLocation = Join-Path $env:SystemRoot 'System32\perfmon.exe,0'
+        $shortcut.IconLocation = $icon
         $shortcut.Save()
         break
     }

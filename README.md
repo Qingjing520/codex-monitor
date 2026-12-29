@@ -1,4 +1,4 @@
-# Codex Monitor
+<h1><img src="codex-monitor.png" alt="" width="48" height="48" align="absmiddle"> Codex Monitor</h1>
 
 Codex Monitor 是一个本地会话面板，适合在同一台电脑上同时使用 Codex CLI 和桌面端的人。打开浏览器即可查看任务进度、排查重试、阅读历史消息和管理归档。页面无外部脚本、字体或统计服务。
 

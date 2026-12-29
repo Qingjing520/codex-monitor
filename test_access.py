@@ -52,7 +52,13 @@ class AccessTests(unittest.TestCase):
     def request(self, path, **headers):
         conn = http.client.HTTPConnection(m.HOST, m.PORT, timeout=3)
         try:
-            if path in ("/api/status", "/health", "/"):
+            if path not in (
+                "/api/unlock",
+                "/api/prepare",
+                "/api/commit",
+                "/api/history",
+                "/stop",
+            ):
                 conn.request("GET", path, headers=headers)
             else:
                 action = {"/api/history": "history", "/stop": "stop"}.get(
@@ -76,6 +82,24 @@ class AccessTests(unittest.TestCase):
 
     def unlock(self, code, **headers):
         return self.request("/api/unlock", **{"X-Monitor-Login": code, **headers})
+
+    def test_public_brand_assets(self):
+        page = self.request("/")[1]
+        for url, filename, mime, signature in [
+            ("/codex-monitor.png", "codex-monitor.png", "image/png", b"\x89PNG"),
+            ("/favicon.ico", "codex-monitor.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+        ]:
+            with self.subTest(url=url):
+                self.assertIn(url.encode(), page)
+                status, data, headers = self.request(url)
+                self.assertEqual(status, 200)
+                self.assertEqual(headers["Content-Type"], mime)
+                self.assertTrue(data.startswith(signature))
+                self.assertEqual(data, (m.BASE / filename).read_bytes())
+                self.assertEqual(self.request(url, Host="invalid")[0], 403)
+        for url in ("/homes.json", "/projects.json", "/monitor.py", "/README.md"):
+            self.assertEqual(self.request(url)[0], 404)
+        self.snapshot.assert_not_called()
 
     def test_public_pages_and_locked_endpoints(self):
         self.assertEqual(self.request("/health")[:2], (200, m.HEALTH))

@@ -632,13 +632,24 @@ def launch_browser():
     webbrowser.open(URL + "/#login=" + issue_ticket())
 
 
+# Public assets are an explicit allowlist. Local user files stay inaccessible.
+PUBLIC_ASSETS = {
+    "/": ("index.html", "text/html"),
+    "/app.js": ("app.js", "application/javascript"),
+    "/codex-monitor.png": ("codex-monitor.png", "image/png"),
+    "/favicon.ico": ("codex-monitor.ico", "image/x-icon"),
+}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
     def reply(self, data, typ, status=200):
         self.send_response(status)
-        self.send_header("Content-Type", typ + "; charset=utf-8")
+        if not typ.startswith("image/"):
+            typ += "; charset=utf-8"
+        self.send_header("Content-Type", typ)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -675,11 +686,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(data, "application/json")
         if self.path == "/health":
             return self.reply(HEALTH, "text/plain")
-        if self.path in ("/", "/app.js"):
-            return self.reply(
-                (BASE / ("index.html" if self.path == "/" else "app.js")).read_bytes(),
-                "text/html" if self.path == "/" else "application/javascript",
-            )
+        if self.path in PUBLIC_ASSETS:
+            filename, content_type = PUBLIC_ASSETS[self.path]
+            try:
+                data = (BASE / filename).read_bytes()
+            except OSError:
+                return self.send_error(404)
+            return self.reply(data, content_type)
         self.send_error(404)
 
     def do_POST(self):
