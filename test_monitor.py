@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -36,6 +37,25 @@ class MonitorTests(unittest.TestCase):
 
     def raw(self):
         return b"\n".join(json.dumps(rec).encode() for rec in self.data) + b"\n"
+
+    def test_optional_homes_are_local_and_deduplicated(self):
+        extra = self.root / "example"
+        config = self.root / "homes.json"
+        with (
+            patch.object(monitor, "BASE", self.root),
+            patch.object(monitor, "HOME", self.root),
+            patch.dict(os.environ, {"CODEX_HOME": ""}),
+        ):
+            default = self.root / ".codex"
+            self.assertEqual(list(monitor.stores().values()), [default])
+            config.write_text(
+                json.dumps([str(default), str(extra)]), encoding="utf-8-sig"
+            )
+            self.assertEqual(list(monitor.stores().values()), [default, extra])
+            config.write_text('["relative"]', encoding="utf-8")
+            warnings = []
+            self.assertEqual(list(monitor.stores(warnings).values()), [default])
+            self.assertTrue(warnings)
 
     def test_visible_messages_only(self):
         self.message("UserMessage", "Hello")
@@ -94,21 +114,152 @@ class MonitorTests(unittest.TestCase):
 
     def test_mismatched_confirmation_is_rejected_and_consumed(self):
         req = dict(action="archive", root=self.store, id=self.tid, version="v1")
-        with patch.object(
-            monitor, "stores", return_value={self.store: self.root}
-        ), patch.object(
-            monitor,
-            "validate_target",
-            return_value={"name": "test", "cwd": "", "home": "test"},
-        ), patch.object(
-            monitor.subprocess, "run"
-        ) as run:
+        with (
+            patch.object(monitor, "stores", return_value={self.store: self.root}),
+            patch.object(
+                monitor,
+                "validate_target",
+                return_value={"name": "test", "cwd": "", "home": "test"},
+            ),
+            patch.object(monitor.subprocess, "run") as run,
+        ):
             token = monitor.perform(req, True)["token"]
             for action in ("delete", "archive"):
                 with self.assertRaises(monitor.Refused):
                     monitor.perform(
                         dict(id=self.tid, action=action, token=token), False
                     )
+            run.assert_not_called()
+
+    def create_session(self, archived=False):
+        """Provide an empty logs table to exercise the missing PID case."""
+        db = sqlite3.connect(self.root / "state_1.sqlite")
+        try:
+            db.execute(
+                "create table threads(id text, source text, rollout_path text, archived int, updated_at int)"
+            )
+            db.execute(
+                "insert into threads values(?,?,?,?,1)",
+                (self.tid, "cli", str(self.path), int(archived)),
+            )
+            db.commit()
+        finally:
+            db.close()
+        db = sqlite3.connect(self.root / "logs_1.sqlite")
+        try:
+            db.execute(
+                "create table logs(id int,thread_id text,ts int,ts_nanos int,"
+                "process_uuid text,target text,level text,feedback_log_body text)"
+            )
+            db.commit()
+        finally:
+            db.close()
+        cli = patch.object(monitor, "CLI", Path(__file__))
+        cli.start()
+        self.addCleanup(cli.stop)
+
+    def event(self, kind, **values):
+        self.data.append(
+            dict(
+                type="event_msg",
+                timestamp="2026-01-01T00:00:00Z",
+                payload=dict(type=kind, **values),
+            )
+        )
+
+    def current_row(self):
+        return monitor.collect(self.root, {}, 1800000000, [])[0]
+
+    def test_missing_pid_cannot_authorize_an_open_turn(self):
+        self.create_session()
+        self.event("task_complete")
+        self.path.write_bytes(self.raw())
+        closed = self.current_row()
+        self.assertFalse(closed["blocked"])
+        for kind in ["task_started", "user_message", "error"]:
+            with self.subTest(kind=kind):
+                self.event(kind)
+                self.path.write_bytes(self.raw())
+                row = self.current_row()
+                self.assertTrue(row["blocked"])
+                self.assertNotEqual(row["version"], closed["version"])
+                with patch.object(monitor, "processes", return_value={}):
+                    for action in ("archive", "delete"):
+                        with self.assertRaises(monitor.Refused):
+                            monitor.validate_target(
+                                action, self.root, self.tid, row["version"]
+                            )
+        self.event("turn_aborted")
+        self.path.write_bytes(self.raw())
+        self.assertFalse(self.current_row()["blocked"])
+        self.event("item_completed", item={"type": "UserMessage"})
+        self.path.write_bytes(self.raw())
+        self.assertTrue(self.current_row()["blocked"])
+
+    def test_older_archive_and_truncated_files(self):
+        self.create_session(archived=True)
+        empty = self.current_row()
+        self.assertTrue(empty["blocked"])
+        self.assertFalse(empty["restoreBlocked"])
+        self.event("task_complete")
+        self.path.write_bytes(self.raw() + b'{"type":"event_msg"')
+        self.assertTrue(self.current_row()["blocked"])
+        self.path.unlink()
+        compressed = Path(str(self.path) + ".zst")
+        closed = zstandard.ZstdCompressor().compress(self.raw())
+        compressed.write_bytes(closed)
+        self.assertFalse(self.current_row()["blocked"])
+        self.event("task_started")
+        next_frame = zstandard.ZstdCompressor().compress(self.raw())
+        for chunk in (next_frame, next_frame[:-3]):
+            compressed.write_bytes(closed + chunk)
+            row = self.current_row()
+            self.assertTrue(row["blocked"])
+            self.assertFalse(row["restoreBlocked"])
+
+    def test_retry_newer_than_last_completion(self):
+        self.create_session()
+        self.event("task_complete")
+        self.path.write_bytes(self.raw())
+        db = sqlite3.connect(self.root / "logs_1.sqlite")
+        try:
+            db.execute(
+                "insert into logs values (1, ?, 1800000000, 0, NULL,"
+                "'codex_core::responses_retry', 'WARN', 'http_status_code=503')",
+                (self.tid,),
+            )
+            db.commit()
+        finally:
+            db.close()
+        self.assertTrue(self.current_row()["blocked"])
+
+    def test_failure_invalidates_confirmation_after_old_completion(self):
+        self.create_session()
+        self.event("task_complete")
+        self.path.write_bytes(self.raw())
+        row = self.current_row()
+        target = dict(
+            root=self.store, id=self.tid, action="delete", version=row["version"]
+        )
+        with (
+            patch.object(monitor.time, "time", return_value=1800000000),
+            patch.object(monitor, "processes", return_value={}),
+            patch.object(monitor, "stores", return_value={self.store: self.root}),
+            patch.object(monitor.subprocess, "run") as run,
+        ):
+            token = monitor.perform(target, True)["token"]
+            db = sqlite3.connect(self.root / "logs_1.sqlite")
+            try:
+                db.execute(
+                    "insert into logs values (1, ?, ?, 0, NULL,"
+                    "'codex_core::session::turn', 'ERROR', 'stream disconnected')",
+                    (self.tid, int(monitor.time.time())),
+                )
+                db.commit()
+            finally:
+                db.close()
+            with self.assertRaises(monitor.Refused):
+                monitor.perform(dict(target, token=token), False)
             run.assert_not_called()
 
     def test_session_states(self):

@@ -53,9 +53,21 @@ button:disabled,button:disabled:hover{cursor:not-allowed;color:#8691a5;backgroun
 #chatFoot{padding:12px 22px;gap:8px}#chatFoot small{flex:1}
 #latest{color:var(--blue)}
 @media(max-width:550px){.historyTools{padding:10px 14px;gap:8px}.drawerHead{padding:12px 14px 0}#stream{padding:14px 12px}.bubble{padding:10px 12px}#chatFoot{padding:10px 14px}.byline{gap:5px}.byline time{font-size:11px}}
+[hidden]{display:none!important}
+#locked{max-width:460px;margin:12vh auto 0;padding:34px;line-height:1.8;text-align:left}
+#locked h1{font-size:21px}#locked p{color:#52617a}
+#locked code{display:block;background:#f1f4fa;border-radius:7px;padding:10px 14px;font:14px Consolas,monospace}
+#locked small{display:block;margin-top:18px}
 </style>
-<header><nav><div class="flex"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l4-9 4 18 4-9h4"/></svg><strong>Codex Monitor</strong><small>本地管理</small></div><div class="flex"><span id="sync">正在连接</span><button id="notice">开启通知</button><button id="pause">暂停刷新</button><button id="refresh">↻ 刷新</button></div></nav></header>
-<main><div class="between"><h1>会话概览</h1><div class="muted" id="time"></div></div><p id="warn" hidden></p>
+<header><nav><div class="flex"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h4l4-9 4 18 4-9h4"/></svg><strong>Codex Monitor</strong><small>本地管理</small></div><div id="controls" class="flex" hidden><span id="sync">正在连接</span><button id="notice">开启通知</button><button id="pause">暂停刷新</button><button id="refresh">↻ 刷新</button></div></nav></header>
+<div id="locked" class="panel" role="status">
+<h1 id="lockTitle">正在验证本机访问权限…</h1>
+<div id="lockInfo" hidden>
+<p>请双击桌面上的 Codex Monitor 快捷方式，或在安装目录运行以下命令。启动器会自动打开已授权的新标签页。</p>
+<code>.\start.ps1</code>
+<small>出于隐私保护，直接输入网址无法查看会话。请勿分享启动链接。</small>
+</div></div>
+<main hidden><div class="between"><h1>会话概览</h1><div class="muted" id="time"></div></div><p id="warn" hidden></p>
 <div class="stats" id="stats"></div>
 <div class="panes"><div class="panel"><div class="between"><h2>请求重试趋势</h2><div class="flex legend" id="legend"></div><select id="period"><option value="24">近 24 小时</option><option value="6">近 6 小时</option><option value="1">近 1 小时</option></select></div><div id="chart"></div><div id="axis" class="between muted"></div></div>
 <div class="panel"><div class="between"><h2>系统资源</h2><small id="procs"></small></div><div id="resources"></div></div></div>

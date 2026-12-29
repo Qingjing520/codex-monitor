@@ -50,44 +50,86 @@ def dbpath(root, prefix):
     )
 
 
-def events(root, path):
-    # Read event headers only. Never forward the text or tool payload.
+# Read a bounded tail and cache only timestamps and event names. Invalid or
+# incomplete records cannot establish that the last turn actually ended.
+TAIL_SIZE = 512 * 1024
+TERMINAL = {"task_complete", "turn_aborted"}
+PENDING = {"task_started", "user_message"}
+
+
+def _event_tail(path, size):
+    with path.open("rb") as fp:
+        if path.suffix == ".jsonl":
+            fp.seek(max(0, size - TAIL_SIZE - 1))
+            return fp.read(TAIL_SIZE + 1)
+
+        import zstandard
+
+        # Zstd streams cannot seek backward. Check every frame's end marker
+        # so truncation cannot silently surface a previous turn's completion.
+        tail = bytearray()
+        decoder = None
+        try:
+            while chunk := fp.read(2048):
+                while chunk:
+                    if decoder is None:
+                        decoder = zstandard.ZstdDecompressor().decompressobj()
+                    tail.extend(decoder.decompress(chunk))
+                    del tail[: -TAIL_SIZE - 1]
+                    chunk = decoder.unused_data
+                    if decoder.eof:
+                        decoder = None
+            if decoder is not None:
+                return b""
+        except zstandard.ZstdError:
+            return b""
+        return bytes(tail)
+
+
+def events(root, path, tid):
     if not path:
-        return 0, [], 0
-    path = Path(path.removeprefix("\\\\?\\")).resolve()
-    if not path.is_relative_to(root.resolve()) or path.suffix != ".jsonl":
-        return 0, [], 0
+        return None, [], 0
+    path = Path(path.removeprefix("\\\\?\\"))
+    if path.suffix == ".jsonl" and not path.is_file():
+        path = Path(str(path) + ".zst")
+    path = path.resolve()
+    if not any(
+        path.is_relative_to(root / sub) for sub in ("sessions", "archived_sessions")
+    ) or not re.fullmatch(
+        r"rollout-[\dT_-]+-" + re.escape(tid) + r"\.jsonl(?:\.zst)?", path.name
+    ):
+        return None, [], 0
     stat = path.stat()
-    stamp = stat.st_mtime
-    if path in cache and cache[path][0] == stamp:
+    revision = (stat.st_mtime_ns, stat.st_size, stat.st_ino, path.suffix)
+    if path in cache and cache[path][0] == revision:
         return cache[path]
+    data = _event_tail(path, stat.st_size)
+    if len(data) > TAIL_SIZE:
+        data = data.partition(b"\n")[2]
     seen = []
-    with path.open("rb") as f:
-        end = stat.st_size
-        tail = b""
-        while end > 0 and stat.st_size - end < 24 * 1024 * 1024:
-            start = max(0, end - 196608)
-            f.seek(start)
-            part = f.read(end - start) + tail
-            end = start
-            lines = part.split(b"\n")
-            if start:
-                tail = lines.pop(0)[:200]
-            for line in reversed(lines):
-                m = re.match(
-                    rb'^\{"timestamp":"([^"]+)".{0,60}?"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted|error|user_message)"',
-                    line[:190],
-                )
-                if m:
-                    t = datetime.fromisoformat(m[1].decode()).timestamp()
-                    seen.append((int(t), m[2].decode()))
-                    if len(seen) >= 6 or (
-                        len(seen) == 1 and seen[0][1] == "task_started"
-                    ):
-                        break
-            if seen:
-                break
-    cache[path] = (stamp, seen, int(stamp))
+    for line in reversed(data.splitlines()):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+            if record["type"] != "event_msg":
+                continue
+            payload = record["payload"]
+            kind = payload["type"]
+            if kind == "item_completed" and payload["item"]["type"] == "UserMessage":
+                kind = "user_message"
+            if kind in TERMINAL or kind in PENDING or kind == "error":
+                ts = datetime.fromisoformat(record["timestamp"]).timestamp()
+                seen.append((int(ts), kind))
+                if len(seen) == 6:
+                    break
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            # Never reach past a damaged tail to find an older completion.
+            break
+    after = path.stat()
+    if revision != (after.st_mtime_ns, after.st_size, after.st_ino, path.suffix):
+        return None, [], int(after.st_mtime)
+    cache[path] = (revision, seen, int(stat.st_mtime))
     return cache[path]
 
 
@@ -108,6 +150,8 @@ def state(ev, latest, live, retries, now, failed):
             kind
         ]
     if not live:
+        if kind in PENDING:
+            return "recent" if now - latest <= 180 else "quiet"
         return "offline"
     if now - latest > 180:
         return "quiet"
@@ -199,9 +243,9 @@ def collect(root, procs, now, warnings, target=None):
         pid = int(m[1]) if m else 0
         live = pid in procs and ts >= procs[pid] - 2
         try:
-            _, ev, stamp = events(root, r["rollout_path"] or "")
-        except (OSError, ValueError):
-            ev, stamp = [], 0
+            revision, ev, stamp = events(root, r["rollout_path"] or "", i)
+        except (ImportError, OSError, ValueError):
+            revision, ev, stamp = None, [], 0
         latest = max(ts, stamp, r["updated_at"] or 0)
         status = state(ev, latest, live, retry[i], now, failures.get(i, 0))
         src = r["source"]
@@ -215,21 +259,30 @@ def collect(root, procs, now, warnings, target=None):
             )
         )
         archived = bool(r["archived"])
-        # Never infer that an active turn is safe to change simply because it is quiet.
-        blocked = (
-            "会话仍有活动，请等本轮结束后再操作。"
-            if status in ("busy", "retry", "recent", "quiet")
-            else ""
-        )
-        if live and ev and ev[0][1] in ("task_started", "user_message"):
-            blocked = "会话可能仍在执行，请等本轮结束后再操作。"
+        # The presence of a process is only a hint. Archiving and deletion
+        # require a positive end marker, even after a lost PID or an error.
+        blocked = ""
+        if not logs or not ev:
+            blocked = "缺少日志或明确的结束记录，已暂停归档和删除。"
+        elif ev[0][1] not in TERMINAL:
+            blocked = "未确认本轮已结束，已暂停归档和删除。"
+        elif (retry[i] and retry[i][-1][0] >= ev[0][0]) or (
+            i in failures and failures[i] >= ev[0][0]
+        ):
+            # Both sources report whole seconds. A tie leaves ordering unclear.
+            blocked = "检测到重试或失败记录，无法确认之后已结束。"
         if CLI is None:
             blocked = "未找到 Codex 可执行文件，可设置 CODEX_MONITOR_CLI。"
-        if not logs:
-            blocked = "无法核对运行状态，暂时禁止操作。"
+        # Restoring visibility does not resume a turn or remove any history.
+        # Older archives can lack lifecycle events and process records.
+        restore_blocked = blocked
         if archived:
+            if CLI is not None and not live:
+                restore_blocked = ""
             status = "archived"
-        version = hashlib.sha256(repr((tuple(r), stamp, ev[:1])).encode()).hexdigest()
+        version = hashlib.sha256(
+            repr((tuple(r), revision, ev[:1])).encode()
+        ).hexdigest()
         result.append(
             dict(
                 id=i,
@@ -239,6 +292,7 @@ def collect(root, procs, now, warnings, target=None):
                 archived=archived,
                 archivedAt=r["archived_at"],
                 blocked=blocked,
+                restoreBlocked=restore_blocked,
                 name=(r["name"] or "会话 " + i[:8])[:100],
                 client=client,
                 cwd=(r["cwd"] or "").removeprefix("\\\\?\\"),
@@ -319,10 +373,24 @@ def store_id(root):
     return hashlib.sha256(os.fsencode(root)).hexdigest()[:24]
 
 
-def stores():
+def stores(warnings=None):
     roots = [HOME / ".codex"]
     if os.getenv("CODEX_HOME"):
         roots.append(Path(os.environ["CODEX_HOME"]))
+    # Extra local homes live outside version control and cannot be set via HTTP.
+    config = BASE / "homes.json"
+    try:
+        extra = json.loads(config.read_text(encoding="utf-8-sig"))
+        if not isinstance(extra, list) or not all(
+            isinstance(value, str) and Path(value).is_absolute() for value in extra
+        ):
+            raise ValueError
+        roots.extend([Path(value).resolve() for value in extra])
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, RuntimeError):
+        if warnings is not None:
+            warnings.append("homes.json 无法读取，请检查额外的会话目录配置")
     return {store_id(root): root for root in dict.fromkeys(p.resolve() for p in roots)}
 
 
@@ -331,7 +399,7 @@ def snapshot():
     procs = processes()
     warnings = []
     data = []
-    for root in stores().values():
+    for root in stores(warnings).values():
         try:
             data.extend(collect(root, procs, now, warnings))
         except Exception as e:
@@ -431,8 +499,13 @@ def validate_target(action, root, tid, version):
     if len(rows) != 1 or rows[0]["version"] != version:
         raise Refused("会话已变更或已移除，请刷新后重新选择。")
     row = rows[0]
-    if row["blocked"]:
-        raise Refused(row["blocked"])
+    blocked = (
+        row.get("restoreBlocked", row["blocked"])
+        if action == "unarchive"
+        else row["blocked"]
+    )
+    if blocked:
+        raise Refused(blocked)
     if action != "delete" and (action == "archive") == row["archived"]:
         raise Refused("会话归档状态已改变。")
     return row
@@ -509,6 +582,56 @@ def perform(req, prepare):
     return dict(ok=True)
 
 
+# Login tickets are single-use, short-lived, and scoped to the OS user.
+# The persistent desktop shortcut contains neither a ticket nor a session token.
+TICKET_DIR = Path(os.environ.get("LOCALAPPDATA") or HOME) / ".codex-monitor"
+TICKET_SECONDS = 90
+HEALTH = b"CodexMonitor2"
+ticket_lock = threading.Lock()
+
+
+def issue_ticket():
+    TICKET_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if TICKET_DIR.is_symlink() or (
+        os.name != "nt" and TICKET_DIR.stat().st_mode & 0o077
+    ):
+        raise PermissionError("Monitor login directory must be private")
+    for old in TICKET_DIR.glob("login-*.once"):
+        try:
+            if time.time() - old.stat().st_mtime > TICKET_SECONDS:
+                old.unlink()
+        except OSError:
+            pass
+    ticket = secrets.token_urlsafe(32)
+    ident = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+    # Never write a usable credential to disk.
+    marker = TICKET_DIR / f"login-{ident}.once"
+    with marker.open("xb"):
+        pass
+    return ticket
+
+
+def redeem_ticket(ticket, started):
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{43}", ticket):
+        return False
+    ident = hashlib.sha256(ticket.encode("ascii")).hexdigest()
+    marker = TICKET_DIR / f"login-{ident}.once"
+    with ticket_lock:
+        try:
+            created = marker.stat().st_mtime
+            if marker.is_symlink() or not marker.is_file():
+                return False
+            marker.unlink()
+        except OSError:
+            return False
+    return created >= started - 1 and -1 <= time.time() - created <= TICKET_SECONDS
+
+
+def launch_browser():
+    # URL fragments do not go into HTTP requests. The UI clears it immediately.
+    webbrowser.open(URL + "/#login=" + issue_ticket())
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -518,6 +641,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", typ + "; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
@@ -531,18 +655,26 @@ class Handler(BaseHTTPRequestHandler):
             "Sec-Fetch-Site", "none"
         ) in ("none", "same-origin")
 
+    def authenticated(self):
+        provided = self.headers.get("X-Monitor-Token", "")
+        return provided.isascii() and secrets.compare_digest(
+            provided, self.server.access_token
+        )
+
     def do_GET(self):
         global last
         if not self.valid():
             return self.send_error(403)
         if self.path == "/api/status":
+            if not self.authenticated():
+                return self.send_error(401)
             with lock:
                 if not last or time.time() - last["now"] >= 3:
                     last = snapshot()
                 data = json.dumps(last, ensure_ascii=False).encode()
             return self.reply(data, "application/json")
         if self.path == "/health":
-            return self.reply(b"CodexMonitor1", "text/plain")
+            return self.reply(HEALTH, "text/plain")
         if self.path in ("/", "/app.js"):
             return self.reply(
                 (BASE / ("index.html" if self.path == "/" else "app.js")).read_bytes(),
@@ -551,22 +683,40 @@ class Handler(BaseHTTPRequestHandler):
         self.send_error(404)
 
     def do_POST(self):
+        # Consume the bounded request body before replying. Closing a socket
+        # with unread data can reset the connection on Windows, hiding a 401.
+        try:
+            self.connection.settimeout(6)
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= length <= 2048 or self.headers.get("Transfer-Encoding"):
+                return self.send_error(400)
+            body = self.rfile.read(length)
+            if len(body) != length:
+                return self.send_error(400)
+        except (OSError, ValueError):
+            return self.send_error(400)
+        if not self.valid() or self.headers.get("Origin") != URL:
+            return self.send_error(403)
+        if self.path == "/api/unlock":
+            ticket = self.headers.get("X-Monitor-Login", "")
+            if not redeem_ticket(ticket, self.server.started):
+                return self.send_error(401)
+            return self.reply(
+                json.dumps({"token": self.server.access_token}).encode(),
+                "application/json",
+            )
+        if not self.authenticated():
+            return self.send_error(401)
         if self.path in ("/api/prepare", "/api/commit", "/api/history"):
             if (
-                not self.valid()
-                or self.headers.get("Origin") != URL
-                or self.headers.get("X-Monitor")
+                self.headers.get("X-Monitor")
                 != ("history" if self.path == "/api/history" else "manage")
                 or self.headers.get_content_type() != "application/json"
             ):
                 return self.send_error(403)
             code = 200
             try:
-                self.connection.settimeout(6)
-                length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 2048:
-                    return self.send_error(400)
-                req = json.loads(self.rfile.read(length))
+                req = json.loads(body)
                 if not isinstance(req, dict) or not all(
                     isinstance(v, str) for v in req.values()
                 ):
@@ -586,12 +736,7 @@ class Handler(BaseHTTPRequestHandler):
                 )
             return self.reply(json.dumps(result).encode(), "application/json", code)
 
-        if (
-            self.path != "/stop"
-            or not self.valid()
-            or self.headers.get("Origin") != URL
-            or self.headers.get("X-Monitor") != "stop"
-        ):
+        if self.path != "/stop" or self.headers.get("X-Monitor") != "stop":
             return self.send_error(403)
         self.reply(b"ok", "text/plain")
         threading.Thread(target=self.server.shutdown, daemon=True).start()
@@ -600,6 +745,11 @@ class Handler(BaseHTTPRequestHandler):
 class LocalMonitor(ThreadingHTTPServer):
     # WinSock's SO_REUSEADDR permits multiple listeners on one port.
     allow_reuse_address = False
+
+    def __init__(self, *args, **kwargs):
+        self.access_token = secrets.token_urlsafe(32)
+        self.started = time.time()
+        super().__init__(*args, **kwargs)
 
     def server_bind(self):
         import socket
@@ -616,12 +766,12 @@ if __name__ == "__main__":
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
             URL + "/health", timeout=2
         ) as r:
-            if r.read(32) != b"CodexMonitor1":
+            if r.read(32) != HEALTH:
                 raise
         if "--silent" not in sys.argv:
-            webbrowser.open(URL)
+            launch_browser()
         sys.exit()
     threading.Thread(target=gpu_loop, daemon=True).start()
     if "--silent" not in sys.argv:
-        webbrowser.open(URL)
+        launch_browser()
     server.serve_forever()

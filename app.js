@@ -53,8 +53,10 @@ function sync(s,off=false){$('sync').textContent=s;$('sync').className=off?'off'
 async function load(){
  if(loading||stopped||managing)return;loading=true
  try{
- const res=await fetch('/api/status',{signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error()
+ const res=await localRequest('/api/status',{signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error()
  const n=await res.json()
+ if(!access||stopped)return
+ failedPolls=0
  if(notify&&d)for(const r of n.rows){
   const old=d.rows.find(x=>key(x)===key(r))
   if(old&&!r.archived&&active(old)&&old.status!==r.status&&['done','failed','quiet','stop','retry'].includes(r.status)){
@@ -63,12 +65,15 @@ async function load(){
  }
  d=n;overview();render();$('warn').hidden=!d.warnings.length;$('warn').textContent=d.warnings.join(' · ')
  $('time').textContent='最近更新 '+stamp(d.now);sync(paused?'已暂停':'监控中',paused)
- }catch{sync('连接中断',true);$('warn').hidden=false;$('warn').textContent='无法连接本地服务，保留上次结果。请检查 Codex Monitor 是否运行。'}
+ }catch{
+  if(!access||stopped)return
+  if(++failedPolls>=3)return lockPanel('本地服务连接已中断')
+  sync('连接中断',true);$('warn').hidden=false;$('warn').textContent='无法连接本地服务，保留上次结果。请检查 Codex Monitor 是否运行。'}
  finally{loading=false}
 }
 document.onclick=e=>{
  const act=e.target.closest('[data-action]')
- if(act){const row=d.rows.find(r=>key(r)===act.dataset.target);if(row&&!row.blocked)ask(row,act.dataset.action);return}
+ if(act){const row=d.rows.find(r=>key(r)===act.dataset.target);if(row&&!blockedReason(row,act.dataset.action))ask(row,act.dataset.action);return}
  const btn=e.target.closest('[data-tab]');if(btn){tab=btn.dataset.tab;page=0;if(btn.classList.contains('card')){$('source').value='';$('search').value=''}render()}
  const tr=e.target.closest('[data-key]');if(tr){chosen=tr.dataset.key;detail();$('drawer').showModal();openReader()}}
 $('drawer').onclose=()=>{chosen='';clearChat();$('details').replaceChildren()};$('close').onclick=()=>$('drawer').close()
@@ -78,17 +83,24 @@ $('refresh').onclick=load;$('pause').onclick=()=>{paused=!paused;$('pause').text
 function button(){$('notice').textContent=notify?'关闭通知':'开启通知'}
 $('notice').onclick=async()=>{if(!notify&&(!window.Notification||await Notification.requestPermission()!=='granted'))return toast('浏览器未允许通知');notify=!notify;localStorage.notify=notify?'on':'off';button();toast(notify?'页面开启时通知会话状态变化':'已关闭通知')}
 $('stop').onclick=async()=>{if(!confirm('停止本地监控服务？不会结束 Codex 任务。'))return
- try{const r=await fetch('/stop',{method:'POST',headers:{'X-Monitor':'stop'}});if(!r.ok)throw Error();stopped=true;sync('服务已停止',true);$('warn').hidden=false;$('warn').textContent='双击桌面 Codex Monitor 可重新启动服务。';for(const id of ['pause','refresh','stop'])$(id).disabled=true}catch{toast('未能停止，请检查连接')}}
+ try{const r=await localRequest('/stop',{method:'POST',headers:{'X-Monitor':'stop'}});if(!r.ok)throw Error();notices?.postMessage('stop');serviceStopped()}catch{toast('未能停止，请检查连接')}}
 
 let managing=false, ticket=null, writing=false, sequence=0
 const verbs={archive:'归档',unarchive:'恢复',delete:'永久删除'}
+function blockedReason(r,action){
+ return action==='unarchive'?(r.restoreBlocked??r.blocked):r.blocked
+}
 function actions(r){
+ function btn(action,label){
+  const reason=blockedReason(r,action)
+  const attrs=reason?'disabled title="'+esc(reason)+'"':''
+  return '<button class="plain'+(action==='delete'?' danger':'')+'" data-action="'+action+'" data-target="'+esc(key(r))+'" '+attrs+'>'+label+'</button>'
+ }
  const action=r.archived?'unarchive':'archive'
- const attrs=' data-target="'+esc(key(r))+'" '+(r.blocked?'disabled title="'+esc(r.blocked)+'"':'')
- return '<button class="plain" data-action="'+action+'"'+attrs+'>'+verbs[action]+'</button><button class="plain danger" data-action="delete"'+attrs+'>删除</button>'
+ return btn(action,verbs[action])+btn('delete','删除')
 }
 async function post(path,payload){
- const res=await fetch('/api/'+path,{method:'POST',headers:{'X-Monitor':'manage','Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(42000)})
+ const res=await localRequest('/api/'+path,{method:'POST',headers:{'X-Monitor':'manage','Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(42000)})
  const data=await res.json()
  if(!res.ok)throw Error(data.error||'操作未完成，请刷新核对。')
  return data
@@ -143,7 +155,6 @@ $('apply').onclick=async()=>{
   $('apply').textContent='请重新选择'
  }finally{writing=false;$('cancel').disabled=false}
 }
-button();load();setInterval(()=>{if(!paused)load()},5000)
 let chatAbort,searchDelay,chatVersion='',earliest=null,readerBusy=false
 function clearChat(){
  clearTimeout(searchDelay);chatAbort?.abort();chatAbort=null
@@ -227,7 +238,7 @@ async function readChat(mode='latest'){
   $('summary').textContent='';chatNotice('正在读取本地对话…')
  }
  try{
-  const response=await fetch('/api/history',{method:'POST',headers:{'Content-Type':'application/json','X-Monitor':'history'},body:JSON.stringify(opts),signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(20000)])})
+  const response=await localRequest('/api/history',{method:'POST',headers:{'Content-Type':'application/json','X-Monitor':'history'},body:JSON.stringify(opts),signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(20000)])})
   const out=await response.json()
   if(ctl.signal.aborted||key(row)!==chosen)return
   if(!response.ok)throw Error(out.error||'读取失败，请重试。')
@@ -265,3 +276,68 @@ $('latest').onclick=()=>{$('findText').value='';readChat()}
 $('findText').oninput=()=>{
  clearTimeout(searchDelay);chatAbort?.abort();searchDelay=setTimeout(()=>readChat(),270)
 }
+
+// Keep credentials scoped to this browser tab, never in query strings or localStorage.
+const authName='codex-monitor-session'
+let access='',poll,failedPolls=0,notices
+function serviceStopped(){
+ stopped=true
+ lockPanel('监控服务已停止')
+}
+try{
+ notices=new BroadcastChannel('codex-monitor-events')
+ notices.onmessage=e=>{if(e.data==='stop'&&access)serviceStopped()}
+}catch{}
+function lockPanel(title){
+ clearInterval(poll)
+ sequence++
+ ticket=null
+ chosen=''
+ access=''
+ try{sessionStorage.removeItem(authName)}catch{}
+ $('confirmBox').close()
+ $('drawer').close()
+ clearChat()
+ $('search').value=''
+ $('toast').hidden=true
+ for(const id of ['rows','claims','stats','chart','legend','filters','details','who','where','identifier','drawerName','warn','resources','count','time','procs','axis','askError'])$(id).replaceChildren()
+ d=null
+ document.querySelector('main').hidden=true
+ $('controls').hidden=true
+ $('locked').hidden=false
+ $('lockInfo').hidden=false
+ $('lockTitle').textContent=title
+}
+async function localRequest(path,options={}){
+ if(!access)throw Error('请通过本机启动器重新打开面板。')
+ const headers=new Headers(options.headers)
+ headers.set('X-Monitor-Token',access)
+ const r=await fetch(path,{...options,headers,mode:'same-origin',redirect:'error',cache:'no-store'})
+ if(r.status===401){
+  lockPanel('本次访问已失效')
+  throw Error('请通过本机启动器重新打开面板。')
+ }
+ return r
+}
+async function authenticate(){
+ const code=new URLSearchParams(location.hash.slice(1)).get('login')
+ if(location.hash)window.history.replaceState(null,'',location.pathname)
+ if(code){
+  try{
+   const r=await fetch('/api/unlock',{method:'POST',headers:{'X-Monitor-Login':code},mode:'same-origin',redirect:'error',cache:'no-store'})
+   if(!r.ok)throw Error()
+   access=(await r.json()).token
+   try{sessionStorage.setItem(authName,access)}catch{}
+  }catch{return lockPanel('启动链接已过期或已使用')}
+ }else{
+  try{access=sessionStorage.getItem(authName)||''}catch{}
+ }
+ if(!access)return lockPanel('请从本机启动 Codex Monitor')
+ $('locked').hidden=true
+ $('controls').hidden=false
+ document.querySelector('main').hidden=false
+ button()
+ await load()
+ if(access)poll=setInterval(()=>{if(!paused)load()},5000)
+}
+authenticate()

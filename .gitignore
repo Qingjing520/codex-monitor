@@ -8,3 +8,7 @@
 !/app.js
 !/index.html
 !/test_monitor.py
+!/LICENSE
+!/install.ps1
+!/start.ps1
+!/test_access.py
