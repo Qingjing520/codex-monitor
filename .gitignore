@@ -1,0 +1,10 @@
+# Only reviewable application source and documentation belong here.
+*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/monitor.py
+!/history.py
+!/app.js
+!/index.html
+!/test_monitor.py
