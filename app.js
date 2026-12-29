@@ -1,11 +1,106 @@
 const $=x=>document.getElementById(x),esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+
+// Resolve the local theme before first paint, even on the locked page.
+function readPreference(key){
+  try{return localStorage.getItem(key)}catch{return null}
+}
+function savePreference(key,value){
+  try{localStorage.setItem(key,value)}catch{}
+}
+
+function initTheme(){
+  const modeKey='codex-monitor-theme'
+  const timeKey='codex-monitor-theme-times'
+  const defaults={light:'07:00',dark:'19:00'}
+  const validTime=value=>typeof value==='string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)
+  const validMode=value=>['light','dark','auto'].includes(value)?value:'auto'
+  function readTimes(){
+    try{
+      const times=JSON.parse(readPreference(timeKey))
+      if(validTime(times?.light)&&validTime(times?.dark)&&times.light!==times.dark)return times
+    }catch{}
+    return defaults
+  }
+  const asMinutes=value=>Number(value.slice(0,2))*60+Number(value.slice(3))
+  let mode=validMode(readPreference(modeKey))
+  let times=readTimes(),timer,picker
+  function apply(){
+    clearTimeout(timer)
+    let effective=mode
+    if(mode==='auto'){
+      const now=new Date()
+      const minute=now.getHours()*60+now.getMinutes()
+      const day=asMinutes(times.light),night=asMinutes(times.dark)
+      const isDay=day<night ? minute>=day&&minute<night : minute>=day||minute<night
+      effective=isDay?'light':'dark'
+      // Recheck at the next local minute, independently of data refresh.
+      timer=setTimeout(apply,60000-now.getSeconds()*1000-now.getMilliseconds())
+    }
+    const root=document.documentElement
+    if(root.dataset.theme!==effective)root.dataset.theme=effective
+    if(!picker)return
+    picker.querySelector('input[value="'+mode+'"]').checked=true
+    const status=times.light+' 切换白天，'+times.dark+' 切换黑夜（本机时间）'
+    $('autoTheme').title=status
+    const info=status+(mode==='auto'?'，当前为'+(effective==='light'?'白天':'黑夜')+'模式':'')
+    if($('themeStatus').textContent!==info)$('themeStatus').textContent=info
+  }
+  apply()
+  window.addEventListener('storage',event=>{
+    if(event.key===modeKey||event.key===null)mode=validMode(readPreference(modeKey))
+    if(event.key===timeKey||event.key===null)times=readTimes()
+    if([null,modeKey,timeKey].includes(event.key))apply()
+  })
+  window.addEventListener('pageshow',apply)
+  window.addEventListener('focus',apply)
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden)apply()})
+  document.addEventListener('DOMContentLoaded',()=>{
+    picker=$('themePicker')
+    const dialog=$('themeSchedule')
+    function fill(value){
+      $('lightStart').value=value.light
+      $('darkStart').value=value.dark
+      $('scheduleError').hidden=true
+    }
+    picker.onchange=event=>{
+      if(event.target.name!=='theme')return
+      mode=validMode(event.target.value)
+      savePreference(modeKey,mode)
+      apply()
+    }
+    $('themeSettings').onclick=()=>{fill(times);dialog.showModal()}
+    $('resetTimes').onclick=()=>fill(defaults)
+    $('cancelTimes').onclick=()=>dialog.close()
+    $('scheduleForm').oninput=()=>{$('scheduleError').hidden=true}
+    $('scheduleForm').onsubmit=event=>{
+      event.preventDefault()
+      const light=$('lightStart').value,dark=$('darkStart').value
+      if(!validTime(light)||!validTime(dark))return
+      if(light===dark){
+        $('scheduleError').hidden=false
+        $('darkStart').focus()
+        return
+      }
+      times={light,dark}
+      mode='auto'
+      savePreference(timeKey,JSON.stringify(times))
+      savePreference(modeKey,mode)
+      apply()
+      dialog.close()
+    }
+    apply()
+  })
+}
+initTheme()
+
+document.addEventListener('DOMContentLoaded',function initMonitor(){
 const states={archived:'已归档',busy:'执行中',recent:'近期活动',quiet:'长时间无更新',done:'本轮完成',retry:'重试中',failed:'请求异常',offline:'未确认在线',stop:'已中断'}
 const tags={task_started:'任务开始',task_complete:'本轮完成',user_message:'收到输入',turn_aborted:'任务中断',error:'错误事件'}
 const fmt=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),stamp=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false})
 const active=r=>['busy','recent','retry','quiet'].includes(r.status),alerting=r=>['quiet','retry','failed'].includes(r.status)
 const tabs={'全部':r=>!r.archived,'进行中':active,'需关注':alerting,'有重试':r=>!r.archived&&r.retry.length,'已结束':r=>['done','stop'].includes(r.status),'已归档':r=>r.archived}
 let d,tab='全部',page=0,chosen='',paused=false,loading=false,timer,stopped=false
-let notify=localStorage.notify==='on'&&window.Notification?.permission==='granted'
+let notify=readPreference('notify')==='on'&&window.Notification?.permission==='granted'
 function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,4500)}
 const pill=r=>'<span class="pill '+r.status+'">'+states[r.status]+'</span>'
 const age=t=>{let n=Math.max(0,d.now-t);return n<60?n+' 秒前':n<3600?Math.floor(n/60)+' 分钟前':n<86400?Math.floor(n/3600)+' 小时前':Math.floor(n/86400)+' 天前'}
@@ -16,8 +111,8 @@ function overview(){
  $('claims').innerHTML=d.claims.map(c=>'<p class="between"><span style="overflow-wrap:anywhere">'+esc(c.owner)+' · '+esc(c.task)+'</span><small>'+esc(c.project)+' · '+c.count+' 个路径 · '+esc(c.start)+'</small></p>').join('')
 
  const all=d.rows.filter(r=>!r.archived),tries=all.flatMap(r=>r.retry)
- $('stats').innerHTML=[['主会话',all.length,'未归档 · 全部项目','#3b60df','#edf2ff'],['进行中',all.filter(active).length,'含重试和长时间无更新','#008969','#e1f8f0'],['需关注',all.filter(alerting).length,'异常、重试或无更新','#c46513','#fff3df'],['自动重试',tries.length,'过去 24 小时 · 次','#794ad7','#f3edff']].map(([label,n,sub,fg,bg],i)=>'<button class="card" data-tab="'+Object.keys(tabs)[i]+'" style="--fg:'+fg+';--bg:'+bg+'"><span>'+label+'</span><i><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[i]+'"/></svg></i><b>'+n+'</b><small>'+sub+'</small></button>').join('')
- const sec=+$('period').value*3600,start=d.now-sec, bins=Array.from({length:36},()=>[0,0,0]),cols=['#486ce6','#ed9350','#a6b6d6'],labels=['502','503','其他']
+ $('stats').innerHTML=[['主会话',all.length,'未归档 · 全部项目','blue'],['进行中',all.filter(active).length,'含重试和长时间无更新','green'],['需关注',all.filter(alerting).length,'异常、重试或无更新','orange'],['自动重试',tries.length,'过去 24 小时 · 次','purple']].map(([label,n,sub,tone],i)=>'<button class="card" data-tab="'+Object.keys(tabs)[i]+'" data-tone="'+tone+'"><span>'+label+'</span><i><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[i]+'"/></svg></i><b>'+n+'</b><small>'+sub+'</small></button>').join('')
+ const sec=+$('period').value*3600,start=d.now-sec, bins=Array.from({length:36},()=>[0,0,0]),cols=['var(--chart-blue)','var(--chart-orange)','var(--chart-other)'],labels=['502','503','其他']
  for(const [t,c] of tries)if(t>=start)bins[Math.min(35,Math.floor((t-start)*36/sec))][c=='502'?0:c=='503'?1:2]++
  const sum=b=>b.reduce((x,y)=>x+y,0),max=Math.max(1,...bins.map(sum))
  $('legend').innerHTML=labels.map((l,k)=>'<span><i style="background:'+cols[k]+'"></i>'+l+' <b>'+sum(bins.map(b=>b[k]))+'</b></span>').join('')
@@ -25,7 +120,7 @@ function overview(){
  $('axis').innerHTML=[0,1,2,3,4].map(k=>'<span>'+fmt(start+k*sec/4).slice(0,5)+'</span>').join('')
  $('procs').textContent=d.processes+' 个 Codex 进程'
  const g=d.gpu
- $('resources').innerHTML=[['CPU',d.cpu],['内存',d.ram],['GPU 0',g?.[0]],['显存',g?g[1]/g[2]*100:null,g?(g[1]/1024).toFixed(1)+' / '+(g[2]/1024).toFixed(1)+' GB':null]].map(([label,n,txt],i)=>'<div class="meter"><div class="between"><small>'+label+'</small><b>'+(txt??(n==null?'不可用':Math.round(n)+'%'))+'</b></div><div class="track"><div style="width:'+(n||0)+'%;background:'+(n>90?'#ed9350':['#4066dd','#7697f8','#12987c','#49b7a0'][i])+'"></div></div></div>').join('')
+ $('resources').innerHTML=[['CPU',d.cpu],['内存',d.ram],['GPU 0',g?.[0]],['显存',g?g[1]/g[2]*100:null,g?(g[1]/1024).toFixed(1)+' / '+(g[2]/1024).toFixed(1)+' GB':null]].map(([label,n,txt],i)=>'<div class="meter"><div class="between"><small>'+label+'</small><b>'+(txt??(n==null?'不可用':Math.round(n)+'%'))+'</b></div><div class="track"><div style="width:'+(n||0)+'%;background:'+(n>90?'var(--chart-orange)':['var(--chart-blue)','var(--meter-blue)','var(--meter-green)','var(--meter-mint)'][i])+'"></div></div></div>').join('')
 }
 function render(){
  if(!d)return
@@ -81,7 +176,7 @@ $('prev').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()}
 $('search').oninput=$('source').onchange=()=>{page=0;render()};$('period').onchange=()=>{if(d)overview()}
 $('refresh').onclick=load;$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续刷新':'暂停刷新';if(paused)sync('已暂停',true);else load()}
 function button(){$('notice').textContent=notify?'关闭通知':'开启通知'}
-$('notice').onclick=async()=>{if(!notify&&(!window.Notification||await Notification.requestPermission()!=='granted'))return toast('浏览器未允许通知');notify=!notify;localStorage.notify=notify?'on':'off';button();toast(notify?'页面开启时通知会话状态变化':'已关闭通知')}
+$('notice').onclick=async()=>{if(!notify&&(!window.Notification||await Notification.requestPermission()!=='granted'))return toast('浏览器未允许通知');notify=!notify;savePreference('notify',notify?'on':'off');button();toast(notify?'页面开启时通知会话状态变化':'已关闭通知')}
 $('stop').onclick=async()=>{if(!confirm('停止本地监控服务？不会结束 Codex 任务。'))return
  try{const r=await localRequest('/stop',{method:'POST',headers:{'X-Monitor':'stop'}});if(!r.ok)throw Error();notices?.postMessage('stop');serviceStopped()}catch{toast('未能停止，请检查连接')}}
 
@@ -341,3 +436,4 @@ async function authenticate(){
  if(access)poll=setInterval(()=>{if(!paused)load()},5000)
 }
 authenticate()
+})
