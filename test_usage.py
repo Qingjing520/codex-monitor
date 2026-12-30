@@ -121,6 +121,113 @@ class UsageTests(unittest.TestCase):
             [20, 40, 60],
         )
 
+    def test_channels_legacy_desktop_exec_and_unidentified_sessions(self):
+        app = str(uuid.uuid4())
+        key, path = self.session(
+            counter(40, 40),
+            tid=app,
+            source="vscode",
+            archived=True,
+            meta=event(
+                "session_meta", id=app, source="vscode", originator="Codex Desktop"
+            ),
+        )
+        Path(str(path) + ".zst").write_bytes(
+            zstandard.ZstdCompressor().compress(path.read_bytes())
+        )
+        path.unlink()
+        self.session(counter(30, 30), source="exec")
+        self.session(counter(20, 20), source="cli")
+        self.session(counter(10, 10), source="vscode")
+        self.session(counter(15, 15), source="unknown")
+        report = monitor.usage_snapshot(NOW)
+        self.assertEqual(report["rows"][key]["channel"], "app")
+        self.assertEqual(report["summary"]["day"]["total"], 115)
+        for channel, n in (("cli", 50), ("app", 40), ("other", 25)):
+            view = report["channels"][channel]
+            self.assertEqual(view["archived"], int(channel == "app"))
+            self.assertEqual(view["summary"]["day"]["total"], n)
+            self.assertEqual(view["trend"]["7d"][-1]["total"], n)
+            self.assertEqual(view["trend"]["1"][-1]["total"], n)
+        self.assertNotIn("Codex Desktop", json.dumps(report))
+
+    def test_nested_agents_inherit_parent_across_stores_and_ignore_duplicate_ids(self):
+        parent, child, grandchild = (str(uuid.uuid4()) for _ in range(3))
+        nested = {"subagent": {"thread_spawn": {"parent_thread_id": child}}}
+        self.session(counter(30, 30), tid=grandchild, source=json.dumps(nested))
+        self.session(
+            counter(20, 20),
+            tid=child,
+            source="subagent",
+            archived=True,
+            meta=event(
+                "session_meta",
+                age=30,
+                id=child,
+                source="subagent",
+                originator="codex-tui",
+                parent_thread_id=parent,
+            ),
+        )
+        self.session(counter(10, 10), tid=parent, source="cli")
+        self.session(counter(50, 50), tid=parent, source="desktop", home="two")
+        report = monitor.usage_snapshot(NOW)
+        app = report["channels"]["app"]
+        self.assertEqual((app["sessions"], app["agents"], app["archived"]), (3, 2, 1))
+        self.assertEqual(report["channels"]["cli"]["sessions"], 0)
+        self.assertEqual(app["summary"]["day"]["total"], 100)
+        self.assertEqual(app["summary"]["day"]["agent"], 50)
+        self.assertEqual(app["trend"], report["trend"])
+        self.assertEqual(len(report["rows"]), 2)
+
+    def test_channel_missing_coverage_and_database_origin_fallback(self):
+        key, path = self.session(db_total=1250, source="vscode")
+        path.unlink()
+        with closing(sqlite3.connect(self.base / "one" / "state_1.sqlite")) as db:
+            db.execute("alter table threads add column originator text")
+            db.execute("update threads set originator = 'Codex Desktop'")
+            db.commit()
+        self.session(counter(100, 100), home="two")
+        result = monitor.usage_snapshot(NOW)
+        self.assertEqual(result["rows"][key]["channel"], "app")
+        self.assertEqual(result["rows"][key]["total"]["total"], 1250)
+        self.assertEqual(result["channels"]["app"]["missing"], 1)
+        self.assertEqual(result["channels"]["app"]["summary"]["day"]["total"], 0)
+        self.assertEqual(result["channels"]["cli"]["missing"], 0)
+
+    def test_orphaned_and_cyclic_agents_are_bounded(self):
+        records = {
+            name: monitor.usage.origin("subagent", "codex-tui", parent)
+            for name, parent in (("a", "b"), ("b", "a"), ("c", "a"), ("d", "absent"))
+        }
+        self.assertEqual(
+            monitor.usage.resolve_channels(records),
+            dict(a="other", b="other", c="other", d="cli"),
+        )
+        self.assertEqual(monitor.usage.origin("subagent").channel, "other")
+
+    def test_channel_windows_sum_to_overall_and_keep_missing_fields_local(self):
+        self.session(counter(90, 90, 20 * DAY), counter(110, 20))
+        self.session(counter(50, 50, 3 * DAY), source="app")
+        self.session(
+            event("token_count", info={"total_token_usage": {"total_tokens": 9}}),
+            source="unknown",
+        )
+        report = monitor.usage_snapshot(NOW)
+        views = list(report["channels"].values())
+        for name, summary in report["summary"].items():
+            self.assertEqual(
+                sum(v["summary"][name]["total"] for v in views), summary["total"]
+            )
+        for period, bars in report["trend"].items():
+            for i, b in enumerate(bars):
+                self.assertEqual(
+                    sum(v["trend"][period][i]["total"] for v in views), b["total"]
+                )
+        self.assertIsNone(report["summary"]["year"]["input"])
+        self.assertEqual(report["channels"]["cli"]["summary"]["year"]["input"], 88)
+        self.assertEqual(report["channels"]["app"]["summary"]["year"]["input"], 40)
+
     def test_trend_boundaries_and_empty_columns(self):
         # Include exact endpoints, an event just inside each range and future data.
         self.session(

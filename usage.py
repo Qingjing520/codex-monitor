@@ -6,6 +6,7 @@ import json
 import time
 from bisect import bisect_right
 from datetime import datetime, timedelta
+from typing import NamedTuple
 
 import zstandard
 
@@ -68,8 +69,65 @@ def timestamp(value):
         return None
 
 
+class Origin(NamedTuple):
+    channel: str = "other"
+    agent: bool = False
+    parent: str | None = None
+
+
+def origin(source, originator=None, parent=None):
+    """Extract only channel and ancestry from a DB source or a rollout header."""
+    if isinstance(source, str) and source.lstrip().startswith("{"):
+        try:
+            source = json.loads(source)
+        except (ValueError, RecursionError):
+            source = "unknown"
+    kind = source.lower() if isinstance(source, str) else ""
+    client = originator.lower() if isinstance(originator, str) else ""
+    agent = kind.startswith("subagent")
+    if isinstance(source, dict) and "subagent" in source:
+        agent = True
+        info = source["subagent"]
+        spawn = info.get("thread_spawn") if isinstance(info, dict) else None
+        if not parent and isinstance(spawn, dict):
+            parent = spawn.get("parent_thread_id")
+    if kind in ("cli", "exec"):
+        channel = "cli"
+    elif kind in ("desktop", "app") or "desktop" in client:
+        channel = "app"
+    elif client in ("codex-tui", "codex_cli_rs", "codex-cli"):
+        channel = "cli"
+    else:
+        # A bare vscode source can also mean an IDE extension.
+        channel = "other"
+    return Origin(channel, agent, parent if agent and isinstance(parent, str) else None)
+
+
+def resolve_channels(sources):
+    """Follow nested agents after deduplication, independent of DB row order."""
+    channels = {}
+    for tid in sources:
+        chain = set()
+        while tid not in channels:
+            if tid in chain:
+                channel = "other"
+                break
+            chain.add(tid)
+            src = sources[tid]
+            if src.parent not in sources:
+                channel = src.channel
+                break
+            tid = src.parent
+        else:
+            channel = channels[tid]
+        for member in chain:
+            channels[member] = channel
+    return channels
+
+
 class Series:
     def __init__(self):
+        self.origin = Origin()
         self.previous = ZERO
         self.total = ZERO
         self.last = self.at = self.created = None
@@ -123,6 +181,11 @@ class Series:
             payload = meta.get("payload")
             if not isinstance(payload, dict) or payload.get("id") != tid:
                 raise ValueError("Session does not match")
+            self.origin = origin(
+                payload.get("source"),
+                payload.get("originator"),
+                payload.get("parent_thread_id"),
+            )
             if payload.get("forked_from_id") or payload.get("parent_thread_id"):
                 self.created = timestamp(payload.get("timestamp"))
         complete = True
@@ -208,7 +271,7 @@ class UsageIndex:
         rows = {}
         seen = set()
         unique = {}
-        for root, store, tid, stored, agent, archived, db_total in records:
+        for root, store, tid, stored, db_origin, archived, db_total in records:
             usage = None
             if stored:
                 try:
@@ -229,67 +292,90 @@ class UsageIndex:
                 # Lifetime-only fallback has no timestamp. It cannot populate a window.
                 total = (db_total, None, None, None, None)
                 partial = True
-            if not agent:
+            header = stats.origin
+            source = Origin(
+                header.channel if header.channel != "other" else db_origin.channel,
+                header.agent or db_origin.agent,
+                header.parent or db_origin.parent,
+            )
+            if not source.agent:
                 rows[store + "/" + tid] = dict(
+                    channel=source.channel,
                     total=public(total),
                     last=public(stats.last),
                     at=int(stats.at) if stats.at is not None else None,
                     partial=partial,
                 )
             # Two configured homes can contain the very same session ID.
-            rank = (stats.total[0], len(stats.events), bool(total))
+            rank = (
+                stats.total[0],
+                len(stats.events),
+                bool(total),
+                source.channel != "other",
+            )
             if tid not in unique or rank > unique[tid][0]:
-                unique[tid] = (rank, stats, agent, archived, partial)
+                unique[tid] = (rank, stats, source, archived, partial)
         self.cache = {p: v for p, v in self.cache.items() if p in seen}
         if now is None:
             now = time.time()
-        summary = {name: dict(public(ZERO), agent=0) for name in WINDOWS}
-        trend = {
-            hours: [dict(public(ZERO), agent=0) for _ in range(BAR_COUNT)]
-            for hours in BAR_SECONDS
-        }
-        # Calendar days (including today) differ from a rolling 168-hour sum.
-        # Resolve each local midnight separately, including across DST changes.
-        midnight = datetime.fromtimestamp(now).replace(
-            hour=0, minute=0, second=0, microsecond=0, fold=0
-        )
-        starts = [
-            int((midnight - timedelta(days=i)).timestamp()) for i in range(6, -1, -1)
-        ]
-        daily = [dict(public(ZERO), agent=0, start=t) for t in starts]
-        trend["7d"] = daily
-        agents = archived = missing = partial = 0
-        for _, stats, agent, archive, incomplete in unique.values():
-            agents += int(agent)
-            archived += int(archive)
-            if not stats.events:
-                missing += 1
-            elif incomplete:
-                partial += 1
-            for at, values in stats.events:
-                age = now - at
-                if age < 0 or age >= WINDOWS["year"]:
+        sources = {tid: row[2] for tid, row in unique.items()}
+        channels = resolve_channels(sources)
+        groups = {"cli": [], "app": [], "other": []}
+        for tid, row in unique.items():
+            groups[channels[tid]].append(row)
+        # Channel filtering never reopens logs. Every view uses the same cutoff.
+        result = summarize(unique.values(), now)
+        result["channels"] = {k: summarize(group, now) for k, group in groups.items()}
+        result["rows"] = rows
+        return result
+
+
+def summarize(records, now):
+    summary = {name: dict(public(ZERO), agent=0) for name in WINDOWS}
+    trend = {
+        hours: [dict(public(ZERO), agent=0) for _ in range(BAR_COUNT)]
+        for hours in BAR_SECONDS
+    }
+    # Calendar days (including today) differ from a rolling 168-hour sum.
+    # Resolve each local midnight separately, including across DST changes.
+    midnight = datetime.fromtimestamp(now).replace(
+        hour=0, minute=0, second=0, microsecond=0, fold=0
+    )
+    starts = [int((midnight - timedelta(days=i)).timestamp()) for i in range(6, -1, -1)]
+    daily = [dict(public(ZERO), agent=0, start=t) for t in starts]
+    trend["7d"] = daily
+    agents = archived = missing = partial = 0
+    for _, stats, source, archive, incomplete in records:
+        agent = source.agent
+        agents += int(agent)
+        archived += int(archive)
+        if not stats.events:
+            missing += 1
+        elif incomplete:
+            partial += 1
+        for at, values in stats.events:
+            age = now - at
+            if age < 0 or age >= WINDOWS["year"]:
+                continue
+            for name, duration in WINDOWS.items():
+                if age >= duration:
                     continue
-                for name, duration in WINDOWS.items():
-                    if age >= duration:
-                        continue
-                    add_usage(summary[name], values, agent)
-                if at >= starts[0]:
-                    add_usage(daily[bisect_right(starts, at) - 1], values, agent)
-                if age < WINDOWS["day"]:
-                    # Right-closed intervals (start, end] match the rolling totals.
-                    for hours, step in BAR_SECONDS.items():
-                        offset = int(age // step)
-                        if offset < BAR_COUNT:
-                            add_usage(trend[hours][-1 - offset], values, agent)
-        return dict(
-            now=int(now),
-            rows=rows,
-            summary=summary,
-            trend=trend,
-            sessions=len(unique),
-            agents=agents,
-            archived=archived,
-            missing=missing,
-            partial=partial,
-        )
+                add_usage(summary[name], values, agent)
+            if at >= starts[0]:
+                add_usage(daily[bisect_right(starts, at) - 1], values, agent)
+            if age < WINDOWS["day"]:
+                # Right-closed intervals (start, end] match the rolling totals.
+                for hours, step in BAR_SECONDS.items():
+                    offset = int(age // step)
+                    if offset < BAR_COUNT:
+                        add_usage(trend[hours][-1 - offset], values, agent)
+    return dict(
+        now=int(now),
+        summary=summary,
+        trend=trend,
+        sessions=len(records),
+        agents=agents,
+        archived=archived,
+        missing=missing,
+        partial=partial,
+    )

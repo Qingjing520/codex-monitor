@@ -112,6 +112,23 @@ const tokenNumber=n=>Number.isSafeInteger(n)&&n>=0?tokenFormat.format(n):'—'
 const periods=[['day','近 24 小时'],['week','近 7 天'],['year','近 365 天']]
 const metrics=[['total','总计'],['input','输入'],['cached','其中缓存输入'],['output','输出'],['reasoning','其中推理输出']]
 let usageData=null,usageRequest=null,usageError=false
+const channelKey='codex-monitor-usage-channel'
+const channelNames={all:'全部',cli:'CLI',app:'客户端',other:'其他来源'}
+const savedChannel=readPreference(channelKey)
+let usageChannel=['cli','app'].includes(savedChannel)?savedChannel:'all'
+function usageView(){
+  if(!usageData||usageChannel==='all')return usageData
+  const selected=usageData.channels?.[usageChannel]
+  return selected?{...selected,now:usageData.now,unavailable:usageData.unavailable}:null
+}
+$('usageChannels').onclick=e=>{
+  const btn=e.target.closest('button[data-channel]')
+  if(!btn||btn.disabled||btn.dataset.channel===usageChannel)return
+  usageChannel=btn.dataset.channel
+  savePreference(channelKey,usageChannel)
+  usageOverview()
+  if(showTokens){hideTip();drawChart()}
+}
 function tokenTable(headers,records,fields){
   return '<table class="usageTable"><thead><tr><th>Token</th>'+headers.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+
     fields.map(([field,label])=>{
@@ -120,7 +137,12 @@ function tokenTable(headers,records,fields){
     }).join('')+'</tbody></table>'
 }
 function usageOverview(){
-  const report=usageData
+  if(usageData&&!usageData.channels?.[usageChannel])usageChannel='all'
+  for(const btn of $('usageChannels').querySelectorAll('button')){
+    btn.setAttribute('aria-pressed',String(btn.dataset.channel===usageChannel))
+    btn.disabled=!!usageData&&btn.dataset.channel!=='all'&&!usageData.channels?.[btn.dataset.channel]
+  }
+  const report=usageView()
   const totals=periods.map(([id])=>report?.summary[id])
   const noUsage=report&&report.sessions===report.missing
   $('usageTotals').innerHTML=periods.map(([id,title],i)=>{
@@ -132,16 +154,18 @@ function usageOverview(){
   note.toggleAttribute('data-warning',usageError||!!report?.unavailable)
   note.textContent=usageError?(report?'用量更新失败，暂时显示上次统计。':'暂时无法统计用量，请稍后刷新。'):
     !report?'正在读取本机用量记录…':report.unavailable?'部分会话目录读取失败，汇总可能不完整。':
-    noUsage?'暂无可按时间统计的用量记录。':
+    noUsage?'该渠道暂无可按时间统计的用量记录。':
     report.missing||report.partial?'已统计 '+tokenNumber(report.sessions-report.missing)+' / '+tokenNumber(report.sessions)+' 个会话'+
       (report.missing?' · '+tokenNumber(report.missing)+' 个无可用时间记录':'')+
       (report.partial?' · '+tokenNumber(report.partial)+' 个记录不完整':''):''
   note.hidden=!note.textContent
   if(!report)return
+  const other=usageChannel==='all'?usageData.channels?.other?.sessions:0
+  const extra=other?'另有 '+tokenNumber(other)+' 个其他或来源不明的会话，仅计入“全部”。':''
   const horizontal=details.querySelector('.scroll')?.scrollLeft||0
   details.innerHTML='<div class="scroll">'+tokenTable(periods.map(p=>p[1]),noUsage?[null,null,null]:totals,
     [...metrics,['agent','其中子代理']])+'</div>'+
-    '<p>统计至 '+stamp(report.now)+' · '+tokenNumber(report.sessions)+' 个会话，含 '+tokenNumber(report.archived)+' 个已归档、'+tokenNumber(report.agents)+' 个子代理。按调用时间滚动统计，近 7 天为过去 168 小时，不受列表筛选影响。<br>缓存输入和推理输出已计入对应项目。子代理用量包含在总计中。数据来自本机保留的记录，不代表实际费用。</p>'
+    '<p>'+channelNames[usageChannel]+' · 统计至 '+stamp(report.now)+' · '+tokenNumber(report.sessions)+' 个会话，含 '+tokenNumber(report.archived)+' 个已归档、'+tokenNumber(report.agents)+' 个子代理。'+extra+'按调用时间滚动统计，近 7 天为过去 168 小时，不受列表筛选影响。<br>缓存输入和推理输出已计入对应项目。子代理用量包含在总计中。数据来自本机保留的记录，不代表实际费用。</p>'
   if(horizontal)details.querySelector('.scroll').scrollLeft=horizontal
 }
 $('usageToggle').onclick=()=>{
@@ -157,10 +181,11 @@ function usageCell(id){
 }
 function usageDetail(id){
   const info=usageData?.rows[id]
+  const channel=channelNames[info?.channel]
   const when=info?.at&&info.last?'最近一次模型调用 · '+stamp(info.at):'最近一次模型调用的用量或时间未记录'
   const msg=!usageData&&usageError?'暂时无法读取用量，请稍后刷新。':!usageData?'正在统计…':!info?.total?'没有可用的用量记录。':when+
     (info.partial?' · 部分记录不完整':'')+'。仅统计本会话，不含独立子代理。'
-  return '<h2>Token 用量</h2><div class="usageTableWrap">'+
+  return '<h2>Token 用量'+(channel?' · '+channel:'')+'</h2><div class="usageTableWrap">'+
     tokenTable(['本会话总计','最近一次'],[info?.total,info?.last],metrics)+
     '</div><p class="tokenExplain">'+msg+'</p>'
 }
@@ -285,7 +310,7 @@ function clearChart(message=''){
   $('chartNote').hidden=!message
 }
 function drawChart(){
-  const report=showTokens?usageData:d
+  const report=showTokens?usageView():d
   const daily=period.value==='7d'
   const bins=showTokens?report?.trend?.[period.value]:null
   if(!report)return clearChart(showTokens&&usageError?'暂时无法读取用量':'正在读取记录…')
@@ -304,7 +329,7 @@ function drawChart(){
         ['输出',b.output],['其中推理输出',b.reasoning,'part'],['其中子代理',b.agent]]
     }))
     const hint=daily?'按自然日 · 含今天':step===100?'每柱 1 分 40 秒':'每柱 '+step/60+' 分钟'
-    $('legend').innerHTML=legendItem(colors[0],'总计',sum(bins.map(b=>b.total)))+'<span>'+hint+'</span>'
+    $('legend').innerHTML=legendItem(colors[0],channelNames[usageChannel]+'总计',sum(bins.map(b=>b.total)))+'<span>'+hint+'</span>'
   }else{
     const retries=Array.from({length:count},()=>[0,0,0])
     for(const row of report.rows){
@@ -328,7 +353,7 @@ function drawChart(){
   const unit=10**Math.max(0,Math.floor(Math.log10(peak))-1)
   const max=peak===1?1:Math.ceil(peak/(unit*2))*unit*2
   $('scale').innerHTML=(max===1?[1,0]:[max,max/2,0]).map(v=>'<span>'+scaleNumber(v)+'</span>').join('')
-  chart.setAttribute('aria-label',(showTokens?'Token 用量':'请求重试趋势')+' · '+period.selectedOptions[0].text+'，用左右方向键逐柱查看')
+  chart.setAttribute('aria-label',(showTokens?channelNames[usageChannel]+' Token 用量':'请求重试趋势')+' · '+period.selectedOptions[0].text+'，用左右方向键逐柱查看')
   chart.classList.toggle('daily',daily)
   // Keep the same DOM nodes across polls, including the hovered or focused bar.
   if(chart.childElementCount!==count){

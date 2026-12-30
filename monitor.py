@@ -418,6 +418,7 @@ def usage_snapshot(now=None):
                     fields = {
                         col[1] for col in conn.execute("pragma table_info(threads)")
                     }
+                    originator = "originator" if "originator" in fields else "NULL"
                     total = "tokens_used" if "tokens_used" in fields else "NULL"
                     archived = "archived" if "archived" in fields else "0"
                     rows = conn.execute(
@@ -425,19 +426,21 @@ def usage_snapshot(now=None):
                         + archived
                         + ","
                         + total
+                        + ","
+                        + originator
                         + " from threads"
                     ).fetchall()
                 finally:
                     conn.close()
-                for tid, path, source, archived, tokens in rows:
+                for tid, path, source, archived, tokens, client in rows:
                     if not isinstance(tid, str) or not isinstance(
                         path, (str, type(None))
                     ):
                         warnings.append("Invalid session")
                         continue
-                    agent = "subagent" in str(source).lower()
+                    origin = usage.origin(source, client)
                     records.append(
-                        (root, store, tid, path, agent, bool(archived), tokens)
+                        (root, store, tid, path, origin, bool(archived), tokens)
                     )
             except (OSError, sqlite3.Error):
                 warnings.append("Unavailable store")
