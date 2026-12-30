@@ -429,11 +429,7 @@ table.usageTable{font-variant-numeric:tabular-nums}
       <h2 id="usageTitle"><svg viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5.5" rx="8.5" ry="3.5"/><path d="M3.5 5.5v13c0 4.5 17 4.5 17 0v-13M3.5 12c0 4.5 17 4.5 17 0"/></svg>Token 用量</h2>
       <small>含归档和子代理</small>
     </div>
-    <div class="trendModes" id="usageChannels" role="group" aria-label="Token 用量渠道">
-      <button data-channel="all" aria-pressed="true">全部</button>
-      <button data-channel="cli" aria-pressed="false">CLI</button>
-      <button data-channel="app" aria-pressed="false" title="Codex 桌面客户端">客户端</button>
-    </div>
+    <div class="trendModes" id="usageChannels" role="group" aria-label="Token 用量来源"></div>
     <div id="usageTotals"></div>
     <button id="usageToggle" class="plain" aria-expanded="false" aria-controls="usageBreakdown">用量明细<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
   </div>
@@ -460,8 +456,8 @@ table.usageTable{font-variant-numeric:tabular-nums}
   <div id="chartTip" role="tooltip" hidden></div>
 </section>
 <div class="panel"><div class="between"><h2>系统资源</h2><small id="procs"></small></div><div id="resources"></div></div></div>
-<div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="客户端"><option value="">全部客户端</option><option>CLI</option><option>App</option><option>IDE / App</option><option>其他</option></select><input id="search" placeholder="搜索会话、项目或模型" aria-label="搜索会话、项目或模型"></div></div>
-<div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>客户端</th><th>模型 / 服务</th><th class="tokenHeading">Token 总计</th><th>重试 · 24h</th><th>最近活动</th><th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
+<div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="会话来源"><option value="">全部</option></select><input id="search" placeholder="搜索会话、项目或模型" aria-label="搜索会话、项目或模型"></div></div>
+<div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>来源</th><th>模型 / 服务</th><th class="tokenHeading">Token 总计</th><th>重试 · 24h</th><th>最近活动</th><th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
 <details class="panel" style="margin-top:16px"><summary style="font-weight:600;cursor:pointer" id="collab"></summary><p class="muted">来自 Collaboration/active 的文件认领记录。意外中断后记录可能仍保留。</p><div id="claims"></div></details>
 <footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 会话列表不含子代理 · 时间为本地时间</span><button id="stop">停止监控服务</button></footer></main>
 <dialog id="drawer" aria-labelledby="drawerName">

@@ -121,6 +121,144 @@ class UsageTests(unittest.TestCase):
             [20, 40, 60],
         )
 
+    def assert_client_channels(self, expected, db_origins=None):
+        """The session list must work before the independent usage poll runs."""
+        clients = {}
+        labels = {"cli": "CLI", "app": "App", "ide": "IDE", "other": "未识别"}
+        for store, root in self.homes.items():
+            with closing(sqlite3.connect(root / "state_1.sqlite")) as db:
+                db.execute("alter table threads add column updated_at integer")
+                if db_origins:
+                    db.execute("alter table threads add column originator text")
+                    for key, originator in db_origins.items():
+                        db.execute(
+                            "update threads set originator=? where id=?",
+                            (originator, key.split("/")[1]),
+                        )
+                db.commit()
+            for row in monitor.collect(root, {}, NOW, []):
+                clients[store + "/" + row["id"]] = row["client"]
+        report = monitor.usage_snapshot(NOW)
+        self.assertEqual(clients, {k: labels[v] for k, v in expected.items()})
+        self.assertEqual({k: v["channel"] for k, v in report["rows"].items()}, expected)
+        self.assertEqual(set(report["channels"]), set(labels))
+        return report
+
+    def test_session_and_usage_sources_match_for_legacy_and_archived_headers(self):
+        expected = {}
+        for source, originator, compressed, channel in (
+            ("vscode", "Codex Desktop", False, "app"),
+            ("vscode", "Codex Desktop", True, "app"),
+            ("vscode", "codex_vscode", True, "ide"),
+            ("cli", None, False, "cli"),
+            ("exec", None, True, "cli"),
+        ):
+            tid = str(uuid.uuid4())
+            key, path = self.session(
+                counter(10, 10),
+                tid=tid,
+                source=None if source != "vscode" else "vscode",
+                archived=compressed,
+                meta=event(
+                    "session_meta", id=tid, source=source, originator=originator
+                ),
+            )
+            if compressed:
+                Path(str(path) + ".zst").write_bytes(
+                    zstandard.ZstdCompressor().compress(path.read_bytes())
+                )
+                path.unlink()
+            expected[key] = channel
+        bare, _ = self.session(counter(5, 5), source="vscode")
+        expected[bare] = "other"
+        report = self.assert_client_channels(expected)
+        self.assertEqual(report["channels"]["ide"]["archived"], 1)
+        self.assertEqual(report["channels"]["app"]["summary"]["day"]["total"], 20)
+        self.assertEqual(report["channels"]["other"]["summary"]["day"]["total"], 5)
+
+    def test_history_for_legacy_thread_but_not_header_only_subagent(self):
+        for source in ("vscode", "subagent"):
+            tid = str(uuid.uuid4())
+            key, _ = self.session(
+                event("user_message", message="Example"),
+                tid=tid,
+                source=None,
+                meta=event(
+                    "session_meta", id=tid, source=source, originator="Codex Desktop"
+                ),
+            )
+            request = dict(root=key.split("/")[0], id=tid)
+            if source == "subagent":
+                with self.assertRaises(monitor.Refused):
+                    monitor.history_page(request)
+            else:
+                self.assertEqual(monitor.history_page(request)["total"], 1)
+                main = key
+        self.assert_client_channels({main: "app"})
+
+    def test_ide_parent_with_no_usage_still_attributes_its_agent(self):
+        parent = str(uuid.uuid4())
+        key, _ = self.session(
+            tid=parent,
+            source="vscode",
+            meta=event(
+                "session_meta", id=parent, source="vscode", originator="codex_vscode"
+            ),
+        )
+        spawned = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+        self.session(counter(75, 75), source=json.dumps(spawned))
+        report = self.assert_client_channels({key: "ide"})
+        self.assertIsNone(report["rows"][key]["total"])
+        ide = report["channels"]["ide"]
+        self.assertEqual((ide["sessions"], ide["agents"], ide["missing"]), (2, 1, 1))
+        self.assertEqual(ide["summary"]["day"]["agent"], 75)
+        self.assertEqual(ide["trend"]["7d"][-1]["total"], 75)
+        self.assertEqual(ide["trend"], report["trend"])
+
+    def test_database_origin_survives_bare_vscode_header_or_missing_log(self):
+        tid = str(uuid.uuid4())
+        app, _ = self.session(
+            counter(55, 55),
+            tid=tid,
+            source="vscode",
+            meta=event("session_meta", id=tid, source="vscode"),
+        )
+        ide, path = self.session(source="vscode", db_total=1200)
+        path.unlink()
+        batch, _ = self.session(source="exec")
+        cli, _ = self.session(source="cli")
+        report = self.assert_client_channels(
+            {app: "app", ide: "ide", batch: "cli", cli: "cli"},
+            {app: "Codex Desktop", ide: "codex_vscode"},
+        )
+        self.assertEqual(report["rows"][ide]["total"]["total"], 1200)
+        self.assertEqual(report["channels"]["ide"]["summary"]["day"]["total"], 0)
+        self.assertEqual(report["channels"]["app"]["summary"]["day"]["total"], 55)
+
+    def test_untrusted_header_never_supplies_client_or_usage(self):
+        wrong, _ = self.session(
+            counter(100, 100),
+            source="vscode",
+            meta=event(
+                "session_meta", id=str(uuid.uuid4()), originator="Codex Desktop"
+            ),
+        )
+        broken, path = self.session(source="vscode")
+        path.write_bytes(b'{"type":"session_meta","payload":\n')
+        tid = str(uuid.uuid4())
+        outside, _ = self.session(
+            counter(200, 200),
+            tid=tid,
+            source="vscode",
+            folder="outside",
+            meta=event("session_meta", id=tid, originator="codex_vscode"),
+        )
+        report = self.assert_client_channels(
+            {wrong: "other", broken: "other", outside: "other"}
+        )
+        self.assertEqual(report["channels"]["other"]["missing"], 3)
+        self.assertEqual(report["summary"]["day"]["total"], 0)
+
     def test_channels_legacy_desktop_exec_and_unidentified_sessions(self):
         app = str(uuid.uuid4())
         key, path = self.session(

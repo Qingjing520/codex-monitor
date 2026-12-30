@@ -113,9 +113,46 @@ const periods=[['day','近 24 小时'],['week','近 7 天'],['year','近 365 天
 const metrics=[['total','总计'],['input','输入'],['cached','其中缓存输入'],['output','输出'],['reasoning','其中推理输出']]
 let usageData=null,usageRequest=null,usageError=false
 const channelKey='codex-monitor-usage-channel'
-const channelNames={all:'全部',cli:'CLI',app:'客户端',other:'其他来源'}
+const channelNames={all:'全部',cli:'CLI',app:'App',ide:'IDE',other:'未识别'}
+const channelTitles={all:'全部会话',cli:'Codex 命令行',app:'Codex 桌面应用',ide:'编辑器或 IDE 集成'}
+const channelOrder=['cli','app','ide']
 const savedChannel=readPreference(channelKey)
-let usageChannel=['cli','app'].includes(savedChannel)?savedChannel:'all'
+let usageChannel=channelOrder.includes(savedChannel)?savedChannel:'all'
+
+// Count the whole local inventory, including archived sessions without token data.
+// Changing a search term, status tab or time range must not hide filter options.
+function sourceChoices(hasSessions){
+  return ['all',...channelOrder.filter(hasSessions)]
+}
+function sessionOptions(){
+  const select=$('source'),previous=select.value
+  const clients=new Set((d?.rows||[]).map(row=>row.client))
+  const choices=sourceChoices(k=>clients.has(channelNames[k]))
+  if(select.options.length===choices.length&&choices.every((k,i)=>select.options[i].text===channelNames[k]))return
+  select.replaceChildren(...choices.map(k=>new Option(channelNames[k],k==='all'?'':channelNames[k])))
+  if(previous&&clients.has(previous))select.value=previous
+  else page=0
+}
+function usageOptions(){
+  const group=$('usageChannels')
+  const choices=sourceChoices(k=>usageData?.channels?.[k]?.sessions>0)
+  if(usageData&&!choices.includes(usageChannel)){
+    usageChannel='all'
+    savePreference(channelKey,'all')
+  }
+  if(group.childElementCount!==choices.length||choices.some((k,i)=>group.children[i].dataset.channel!==k)){
+    group.replaceChildren(...choices.map(k=>{
+      const btn=document.createElement('button')
+      btn.dataset.channel=k
+      btn.textContent=channelNames[k]
+      btn.title=channelTitles[k]
+      return btn
+    }))
+  }
+  for(const btn of group.children){
+    btn.setAttribute('aria-pressed',String(btn.dataset.channel===(usageData?usageChannel:'all')))
+  }
+}
 function usageView(){
   if(!usageData||usageChannel==='all')return usageData
   const selected=usageData.channels?.[usageChannel]
@@ -137,11 +174,7 @@ function tokenTable(headers,records,fields){
     }).join('')+'</tbody></table>'
 }
 function usageOverview(){
-  if(usageData&&!usageData.channels?.[usageChannel])usageChannel='all'
-  for(const btn of $('usageChannels').querySelectorAll('button')){
-    btn.setAttribute('aria-pressed',String(btn.dataset.channel===usageChannel))
-    btn.disabled=!!usageData&&btn.dataset.channel!=='all'&&!usageData.channels?.[btn.dataset.channel]
-  }
+  usageOptions()
   const report=usageView()
   const totals=periods.map(([id])=>report?.summary[id])
   const noUsage=report&&report.sessions===report.missing
@@ -161,7 +194,7 @@ function usageOverview(){
   note.hidden=!note.textContent
   if(!report)return
   const other=usageChannel==='all'?usageData.channels?.other?.sessions:0
-  const extra=other?'另有 '+tokenNumber(other)+' 个其他或来源不明的会话，仅计入“全部”。':''
+  const extra=other?'另有 '+tokenNumber(other)+' 个来源未识别的会话，仅计入“全部”。':''
   const horizontal=details.querySelector('.scroll')?.scrollLeft||0
   details.innerHTML='<div class="scroll">'+tokenTable(periods.map(p=>p[1]),noUsage?[null,null,null]:totals,
     [...metrics,['agent','其中子代理']])+'</div>'+
@@ -443,7 +476,7 @@ async function load(){
    try{new Notification('Codex · '+states[r.status],{body:r.client+' · '+r.id.slice(0,8),tag:r.id})}catch{}
   }
  }
- d=n;overview();render();$('warn').hidden=!d.warnings.length;$('warn').textContent=d.warnings.join(' · ')
+ d=n;sessionOptions();overview();render();$('warn').hidden=!d.warnings.length;$('warn').textContent=d.warnings.join(' · ')
  $('time').textContent='最近更新 '+stamp(d.now);sync(paused?'已暂停':'监控中',paused)
  }catch{
   if(!access||stopped)return
@@ -691,6 +724,8 @@ function lockPanel(title){
  $('toast').hidden=true
  for(const id of ['rows','claims','stats','filters','details','who','where','identifier','drawerName','warn','resources','count','time','procs','askError'])$(id).replaceChildren()
  d=null
+ sessionOptions()
+ usageOptions()
  document.querySelector('main').hidden=true
  $('controls').hidden=true
  $('locked').hidden=false

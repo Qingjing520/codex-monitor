@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 import time
 from bisect import bisect_right
 from datetime import datetime, timedelta
@@ -69,6 +70,10 @@ def timestamp(value):
         return None
 
 
+CHANNEL_LABELS = {"cli": "CLI", "app": "App", "ide": "IDE", "other": "未识别"}
+IDE_MARKERS = {"ide", "vscode", "cursor", "windsurf", "jetbrains", "xcode"}
+
+
 class Origin(NamedTuple):
     channel: str = "other"
     agent: bool = False
@@ -97,10 +102,58 @@ def origin(source, originator=None, parent=None):
         channel = "app"
     elif client in ("codex-tui", "codex_cli_rs", "codex-cli"):
         channel = "cli"
+    elif (
+        (kind in IDE_MARKERS and kind != "vscode")
+        or IDE_MARKERS.intersection(re.split("[^a-z0-9]+", client))
+        or "visual studio code" in client
+    ):
+        channel = "ide"
     else:
-        # A bare vscode source can also mean an IDE extension.
+        # Both the desktop app and editor extensions can set source=vscode.
         channel = "other"
     return Origin(channel, agent, parent if agent and isinstance(parent, str) else None)
+
+
+def merge_origin(db, header):
+    """Prefer a verified rollout's explicit client. Fall back to the DB for old logs."""
+    return Origin(
+        header.channel if header.channel != "other" else db.channel,
+        header.agent or db.agent,
+        header.parent or db.parent,
+    )
+
+
+def read_header(fp, tid):
+    meta = json.loads(fp.readline(16 * 1024 * 1024 + 1))
+    if not isinstance(meta, dict) or meta.get("type") != "session_meta":
+        raise ValueError("Invalid session header")
+    payload = meta.get("payload")
+    if not isinstance(payload, dict) or payload.get("id") != tid:
+        raise ValueError("Session does not match")
+    source = origin(
+        payload.get("source"),
+        payload.get("originator"),
+        payload.get("parent_thread_id"),
+    )
+    created = None
+    if payload.get("forked_from_id") or payload.get("parent_thread_id"):
+        created = timestamp(payload.get("timestamp"))
+    return source, created
+
+
+def file_origin(path, tid):
+    """Read just the header of an approved path without waiting for a usage scan."""
+    try:
+        with path.open("rb") as fp:
+            if path.suffix == ".zst":
+                with zstandard.ZstdDecompressor().stream_reader(
+                    fp, read_across_frames=True
+                ) as reader:
+                    with io.BufferedReader(reader) as data:
+                        return read_header(data, tid)[0]
+            return read_header(fp, tid)[0]
+    except (OSError, ValueError, RuntimeError, zstandard.ZstdError):
+        return Origin()
 
 
 def resolve_channels(sources):
@@ -174,20 +227,7 @@ class Series:
 
     def scan(self, fp, tid, initial):
         if initial:
-            first = fp.readline(16 * 1024 * 1024 + 1)
-            meta = json.loads(first)
-            if not isinstance(meta, dict) or meta.get("type") != "session_meta":
-                raise ValueError("Invalid session header")
-            payload = meta.get("payload")
-            if not isinstance(payload, dict) or payload.get("id") != tid:
-                raise ValueError("Session does not match")
-            self.origin = origin(
-                payload.get("source"),
-                payload.get("originator"),
-                payload.get("parent_thread_id"),
-            )
-            if payload.get("forked_from_id") or payload.get("parent_thread_id"):
-                self.created = timestamp(payload.get("timestamp"))
+            self.origin, self.created = read_header(fp, tid)
         complete = True
         while line := fp.readline(MAX_RECORD):
             complete = line.endswith(b"\n")
@@ -272,7 +312,7 @@ class UsageIndex:
         seen = set()
         unique = {}
         for root, store, tid, stored, db_origin, archived, db_total in records:
-            usage = None
+            usage = path = None
             if stored:
                 try:
                     path = resolve(root, tid, stored)
@@ -293,11 +333,10 @@ class UsageIndex:
                 total = (db_total, None, None, None, None)
                 partial = True
             header = stats.origin
-            source = Origin(
-                header.channel if header.channel != "other" else db_origin.channel,
-                header.agent or db_origin.agent,
-                header.parent or db_origin.parent,
-            )
+            if usage is None and path is not None:
+                # A damaged tail can still leave a valid, identifiable header.
+                header = file_origin(path, tid)
+            source = merge_origin(db_origin, header)
             if not source.agent:
                 rows[store + "/" + tid] = dict(
                     channel=source.channel,
@@ -320,7 +359,7 @@ class UsageIndex:
             now = time.time()
         sources = {tid: row[2] for tid, row in unique.items()}
         channels = resolve_channels(sources)
-        groups = {"cli": [], "app": [], "other": []}
+        groups = {name: [] for name in CHANNEL_LABELS}
         for tid, row in unique.items():
             groups[channels[tid]].append(row)
         # Channel filtering never reopens logs. Every view uses the same cutoff.

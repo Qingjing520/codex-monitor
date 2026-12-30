@@ -59,7 +59,7 @@ def dbpath(root, prefix):
     )
 
 
-# Read a bounded tail and cache only timestamps and event names. Invalid or
+# Cache only the source, revision, timestamps and event names. Invalid or
 # incomplete records cannot establish that the last turn actually ended.
 TAIL_SIZE = 512 * 1024
 TERMINAL = {"task_complete", "turn_aborted"}
@@ -97,21 +97,13 @@ def _event_tail(path, size):
 
 def events(root, path, tid):
     if not path:
-        return None, [], 0
-    path = Path(path.removeprefix("\\\\?\\"))
-    if path.suffix == ".jsonl" and not path.is_file():
-        path = Path(str(path) + ".zst")
-    path = path.resolve()
-    if not any(
-        path.is_relative_to(root / sub) for sub in ("sessions", "archived_sessions")
-    ) or not re.fullmatch(
-        r"rollout-[\dT_-]+-" + re.escape(tid) + r"\.jsonl(?:\.zst)?", path.name
-    ):
-        return None, [], 0
+        return None, [], 0, usage.Origin()
+    path = history.rollout_path(root, tid, path)
     stat = path.stat()
     revision = (stat.st_mtime_ns, stat.st_size, stat.st_ino, path.suffix)
     if path in cache and cache[path][0] == revision:
         return cache[path]
+    header = usage.file_origin(path, tid)
     data = _event_tail(path, stat.st_size)
     if len(data) > TAIL_SIZE:
         data = data.partition(b"\n")[2]
@@ -137,8 +129,8 @@ def events(root, path, tid):
             break
     after = path.stat()
     if revision != (after.st_mtime_ns, after.st_size, after.st_ino, path.suffix):
-        return None, [], int(after.st_mtime)
-    cache[path] = (revision, seen, int(stat.st_mtime))
+        return None, [], int(after.st_mtime), header
+    cache[path] = (revision, seen, int(stat.st_mtime), header)
     return cache[path]
 
 
@@ -167,6 +159,11 @@ def state(ev, latest, live, retries, now, failed):
     return "busy" if kind in ("task_started", "user_message") else "recent"
 
 
+def main_thread_filter(fields):
+    # Some legacy threads record their source only in the rollout header.
+    return "coalesce(source,'') not like '%subagent%'" if "source" in fields else "1"
+
+
 def collect(root, procs, now, warnings, target=None):
     db = dbpath(root, "state")
     if not db:
@@ -190,7 +187,7 @@ def collect(root, procs, now, warnings, target=None):
             "rollout_path",
         ]
         query = ",".join(x if x in fields else "NULL AS " + x for x in cols)
-        base = "select " + query + " from threads where source not like '%subagent%' "
+        base = f"select {query} from threads where {main_thread_filter(fields)} "
         if target:
             rows = conn.execute(base + "and id=?", (target,)).fetchall()
         else:
@@ -252,21 +249,15 @@ def collect(root, procs, now, warnings, target=None):
         pid = int(m[1]) if m else 0
         live = pid in procs and ts >= procs[pid] - 2
         try:
-            revision, ev, stamp = events(root, r["rollout_path"] or "", i)
+            revision, ev, stamp, header = events(root, r["rollout_path"] or "", i)
         except (ImportError, OSError, ValueError):
-            revision, ev, stamp = None, [], 0
+            revision, ev, stamp, header = None, [], 0, usage.Origin()
+        source = usage.merge_origin(usage.origin(r["source"], r["originator"]), header)
+        if source.agent:
+            continue
         latest = max(ts, stamp, r["updated_at"] or 0)
         status = state(ev, latest, live, retry[i], now, failures.get(i, 0))
-        src = r["source"]
-        client = (
-            "CLI"
-            if src == "cli"
-            else (
-                "App"
-                if "desktop" in (r["originator"] or "").lower()
-                else "IDE / App" if src == "vscode" else "其他"
-            )
-        )
+        client = usage.CHANNEL_LABELS[source.channel]
         archived = bool(r["archived"])
         # The presence of a process is only a hint. Archiving and deletion
         # require a positive end marker, even after a lost PID or an error.
@@ -418,18 +409,18 @@ def usage_snapshot(now=None):
                     fields = {
                         col[1] for col in conn.execute("pragma table_info(threads)")
                     }
-                    originator = "originator" if "originator" in fields else "NULL"
-                    total = "tokens_used" if "tokens_used" in fields else "NULL"
-                    archived = "archived" if "archived" in fields else "0"
-                    rows = conn.execute(
-                        "select id,rollout_path,source,"
-                        + archived
-                        + ","
-                        + total
-                        + ","
-                        + originator
-                        + " from threads"
-                    ).fetchall()
+                    columns = (
+                        "id",
+                        "rollout_path",
+                        "source",
+                        "archived",
+                        "tokens_used",
+                        "originator",
+                    )
+                    query = ",".join(
+                        col if col in fields else "NULL" for col in columns
+                    )
+                    rows = conn.execute("select " + query + " from threads").fetchall()
                 finally:
                     conn.close()
                 for tid, path, source, archived, tokens, client in rows:
@@ -518,8 +509,9 @@ def history_page(req):
         raise Refused("会话库不存在。")
     conn = connect(db)
     try:
+        fields = {col[1] for col in conn.execute("pragma table_info(threads)")}
         row = conn.execute(
-            "select rollout_path from threads where id=? and source not like '%subagent%'",
+            f"select rollout_path from threads where id=? and {main_thread_filter(fields)}",
             (tid,),
         ).fetchone()
     finally:
@@ -527,7 +519,12 @@ def history_page(req):
     if not row or not row[0]:
         raise Refused("会话已移除或未保存。")
     try:
+        path = history.rollout_path(root, tid, row[0])
+        if usage.file_origin(path, tid).agent:
+            raise Refused("仅支持主会话记录。")
         return history.load_page(root, tid, row[0], req)
+    except ValueError as exc:
+        raise Refused("未能核对会话文件或记录。") from exc
     except history.HistoryError as e:
         raise Refused(str(e)) from e
     except FileNotFoundError:
