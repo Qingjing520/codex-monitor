@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import uuid
 from contextlib import closing
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -121,6 +121,74 @@ class UsageTests(unittest.TestCase):
             [20, 40, 60],
         )
 
+    def test_trend_boundaries_and_empty_columns(self):
+        # Include exact endpoints, an event just inside each range and future data.
+        self.session(
+            *(
+                counter(10 * i, 10, age)
+                for i, age in enumerate(
+                    [DAY, DAY - 0.5, 21600, 21599, 3600, 3599, 100, 99, 0, -1], 1
+                )
+            )
+        )
+        report = monitor.usage_snapshot(NOW)
+        trend = report["trend"]
+        self.assertEqual(set(trend), {"1", "6", "24", "7d"})
+        for hours, expected in (("1", 40), ("6", 60), ("24", 80)):
+            bars = trend[hours]
+            self.assertEqual(len(bars), 36)
+            self.assertEqual(sum(b["total"] for b in bars), expected)
+            self.assertEqual(bars[0]["total"], 10)
+        self.assertEqual([b["total"] for b in trend["1"][-3:]], [0, 10, 20])
+        self.assertFalse(
+            any(
+                b["total"] for b in monitor.usage_snapshot(NOW + DAY + 1)["trend"]["24"]
+            )
+        )
+
+    def test_calendar_week_uses_local_midnights_and_partial_today(self):
+        today = datetime(2027, 1, 3)
+        now = (today + timedelta(hours=9)).timestamp()
+        starts = [(today - timedelta(days=i)).timestamp() for i in range(6, -1, -1)]
+        times = [
+            starts[0] - 1,
+            starts[0],
+            starts[1] - 0.25,
+            starts[1],
+            starts[-1] - 1,
+            starts[-1],
+            now,
+            now + 1,
+        ]
+        self.session(*(counter(i * 10, 10, NOW - t) for i, t in enumerate(times, 1)))
+        self.session(counter(50, 50, NOW - now), source="subagent", archived=True)
+        report = monitor.usage_snapshot(now)
+        days = report["trend"]["7d"]
+        self.assertEqual([b["start"] for b in days], starts)
+        self.assertEqual([b["total"] for b in days], [20, 10, 0, 0, 0, 10, 70])
+        self.assertEqual(days[-1]["agent"], 50)
+        self.assertEqual(report["summary"]["week"]["total"], 120)
+        tomorrow = monitor.usage_snapshot((today + timedelta(days=1)).timestamp())
+        self.assertEqual(
+            [b["total"] for b in tomorrow["trend"]["7d"]], [10, 0, 0, 0, 10, 80, 0]
+        )
+
+    def test_trend_matches_day_after_deduplication_with_agents(self):
+        tid = str(uuid.uuid4())
+        self.session(counter(100, 100, 8000), tid=tid)
+        self.session(counter(100, 100, 8000), counter(130, 30), tid=tid, home="two")
+        self.session(counter(20, 20), counter(20, 20), source="subagent", archived=True)
+        self.session(db_total=300)
+        report = monitor.usage_snapshot(NOW)
+        bars = report["trend"]["24"]
+        for key, n in report["summary"]["day"].items():
+            self.assertEqual(sum(b[key] for b in bars), n)
+        self.assertEqual(
+            bars[-1],
+            dict(total=50, input=40, output=10, cached=25, reasoning=5, agent=20),
+        )
+        self.assertEqual(sum(b["total"] for b in bars), 150)
+
     def test_append_only_updates_and_window_expiry_without_file_change(self):
         key, path = self.session(counter(70, 70, DAY - 1))
         monitor.usage_snapshot(NOW)
@@ -139,6 +207,9 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(updated["rows"][key]["last"]["total"], 30)
         self.assertEqual(updated["summary"]["day"]["total"], 100)
         self.assertEqual(later["summary"]["day"]["total"], 30)
+        self.assertEqual(updated["trend"]["24"][0]["total"], 70)
+        self.assertEqual(later["trend"]["24"][0]["total"], 0)
+        self.assertEqual(later["trend"]["1"][-1]["total"], 30)
 
     def test_incomplete_line_repaired_after_append(self):
         key, path = self.session(counter(50, 50))
@@ -245,6 +316,8 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(result["rows"][key]["total"]["total"], 110)
         self.assertIsNone(result["rows"][key]["last"])
         self.assertIsNone(result["summary"]["day"]["input"])
+        self.assertIsNone(result["trend"]["6"][-1]["input"])
+        self.assertEqual(result["trend"]["6"][-1]["total"], 20)
         self.assertEqual(result["partial"], 1)
 
     def test_counter_reset_marks_partial_and_counts_new_segment(self):

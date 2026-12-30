@@ -141,7 +141,7 @@ function usageOverview(){
   const horizontal=details.querySelector('.scroll')?.scrollLeft||0
   details.innerHTML='<div class="scroll">'+tokenTable(periods.map(p=>p[1]),noUsage?[null,null,null]:totals,
     [...metrics,['agent','其中子代理']])+'</div>'+
-    '<p>统计至 '+stamp(report.now)+' · '+tokenNumber(report.sessions)+' 个会话，含 '+tokenNumber(report.archived)+' 个已归档、'+tokenNumber(report.agents)+' 个子代理。按调用时间滚动统计，不受列表筛选影响。<br>缓存输入和推理输出已计入对应项目。子代理用量包含在总计中。数据来自本机保留的记录，不代表实际费用。</p>'
+    '<p>统计至 '+stamp(report.now)+' · '+tokenNumber(report.sessions)+' 个会话，含 '+tokenNumber(report.archived)+' 个已归档、'+tokenNumber(report.agents)+' 个子代理。按调用时间滚动统计，近 7 天为过去 168 小时，不受列表筛选影响。<br>缓存输入和推理输出已计入对应项目。子代理用量包含在总计中。数据来自本机保留的记录，不代表实际费用。</p>'
   if(horizontal)details.querySelector('.scroll').scrollLeft=horizontal
 }
 $('usageToggle').onclick=()=>{
@@ -181,6 +181,7 @@ async function loadUsage(){
     usageError=true
   }finally{usageRequest=null}
   usageOverview()
+  if(showTokens)drawChart()
   for(const tr of $('rows').querySelectorAll('[data-key]')){
     const cell=tr.querySelector('.usageCell')
     const html=usageCell(tr.dataset.key)
@@ -197,18 +198,185 @@ function clearUsage(){
   $('usageToggle').setAttribute('aria-expanded','false')
 }
 
+// Both charts share the same pointer, touch and keyboard controls.
+const chart=$('chart'),tip=$('chartTip'),period=$('period')
+const chartPref='codex-monitor-chart'
+let showTokens=readPreference(chartPref)==='tokens'
+const savedPeriod=readPreference(chartPref+'-period')
+let tokenPeriod=['1','6','24','7d'].includes(savedPeriod)?savedPeriod:'24',retryPeriod='24'
+let columns=[],activeBar=null
+const dailyOption=new Option('近 7 天','7d')
+const dayLabel=t=>{
+  const date=new Date(t*1000)
+  return (date.getMonth()+1)+'/'+date.getDate()
+}
+const clockRange=(start,end)=>dayLabel(start)+' '+fmt(start)+' – '+
+  (dayLabel(start)===dayLabel(end)?'':dayLabel(end)+' ')+fmt(end)
+const sum=values=>values.reduce((a,b)=>a+b,0)
+const retryLabels=['502','503','其他']
+const retryColors=['var(--chart-blue)','var(--chart-orange)','var(--chart-other)']
+const legendItem=(color,label,n)=>'<span><i style="background:'+color+'"></i>'+label+' <b>'+tokenNumber(n)+'</b></span>'
+const scaleNumber=n=>n>=1e8?+(n/1e8).toFixed(2)+'亿':n>=1e4?+(n/1e4).toFixed(2)+'万':String(n)
+
+function hideTip(){
+  activeBar?.classList.remove('active')
+  activeBar=null
+  tip.hidden=true
+  tip.replaceChildren()
+}
+function positionTip(){
+  if(!activeBar)return
+  const bar=activeBar.getBoundingClientRect()
+  const w=tip.offsetWidth,h=tip.offsetHeight
+  const {clientWidth,clientHeight}=document.documentElement
+  const clamp=(v,max)=>Math.max(8,Math.min(v,max-8))
+  const right=bar.right+12,left=bar.left-w-12
+  let x=right+w+8<=clientWidth?right:left
+  let y=(bar.top+bar.bottom-h)/2
+  if(x<8){
+    x=(bar.left+bar.right-w)/2
+    y=bar.top>h+18?bar.top-h-10:bar.bottom+10
+  }
+  tip.style.left=clamp(x,clientWidth-w)+'px'
+  tip.style.top=clamp(y,clientHeight-h)+'px'
+}
+function showTip(bar){
+  const column=columns[bar.dataset.index]
+  if(!column)return
+  activeBar?.classList.remove('active')
+  activeBar=bar
+  bar.classList.add('active')
+  tip.innerHTML='<time>'+esc(column.time)+'</time>'+column.lines.map(([label,n,cls])=>
+    '<div class="'+(cls||'')+'"><span>'+label+'</span><b>'+tokenNumber(n)+'</b></div>').join('')
+  tip.hidden=false
+  positionTip()
+}
+function selectBar(event){
+  const bar=event.target.closest('.bar')
+  if(bar)showTip(bar)
+}
+chart.onpointerover=e=>{if(e.pointerType!=='touch')selectBar(e)}
+chart.onpointerleave=e=>{if(e.pointerType!=='touch')hideTip()}
+chart.onclick=selectBar
+chart.addEventListener('focusin',selectBar)
+chart.addEventListener('focusout',hideTip)
+chart.onkeydown=e=>{
+  const bar=e.target.closest('.bar')
+  if(!bar)return
+  const i=Number(bar.dataset.index)
+  const next={ArrowRight:i+1,ArrowLeft:i-1,Home:0,End:columns.length-1}[e.key]
+  if(next===undefined)return
+  e.preventDefault()
+  const target=chart.children[Math.max(0,Math.min(columns.length-1,next))]
+  bar.tabIndex=-1
+  target.tabIndex=0
+  target.focus()
+}
+document.addEventListener('pointerdown',e=>{if(!chart.contains(e.target))hideTip()})
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTip()})
+window.addEventListener('resize',positionTip)
+window.addEventListener('scroll',()=>{if(activeBar)hideTip()},{passive:true})
+
+function clearChart(message=''){
+  hideTip()
+  columns=[]
+  for(const id of ['chart','scale','legend','axis'])$(id).replaceChildren()
+  $('chartNote').textContent=message
+  $('chartNote').hidden=!message
+}
+function drawChart(){
+  const report=showTokens?usageData:d
+  const daily=period.value==='7d'
+  const bins=showTokens?report?.trend?.[period.value]:null
+  if(!report)return clearChart(showTokens&&usageError?'暂时无法读取用量':'正在读取记录…')
+  if(showTokens&&(!bins||report.sessions===report.missing))return clearChart('暂无可按时间统计的用量记录')
+  $('chartNote').hidden=true
+  const count=daily?7:36
+  const seconds=daily?0:Number(period.value)*3600
+  const start=report.now-seconds,step=seconds/count
+  const colors=showTokens?['var(--meter-green)']:retryColors
+  if(showTokens){
+    columns=bins.map((b,i)=>({
+      time:daily?dayLabel(b.start)+(i===count-1?' · 今天截至 '+fmt(report.now):' · 全天'):
+        clockRange(start+step*i,start+step*(i+1)),
+      total:b.total,parts:[b.total],
+      lines:[['Token 总计',b.total,'tipTotal'],['输入',b.input],['其中缓存输入',b.cached,'part'],
+        ['输出',b.output],['其中推理输出',b.reasoning,'part'],['其中子代理',b.agent]]
+    }))
+    const hint=daily?'按自然日 · 含今天':step===100?'每柱 1 分 40 秒':'每柱 '+step/60+' 分钟'
+    $('legend').innerHTML=legendItem(colors[0],'总计',sum(bins.map(b=>b.total)))+'<span>'+hint+'</span>'
+  }else{
+    const retries=Array.from({length:count},()=>[0,0,0])
+    for(const row of report.rows){
+      if(row.archived)continue
+      for(const [at,code] of row.retry){
+        if(at<start||at>report.now)continue
+        const index=Math.min(count-1,Math.floor((at-start)/step))
+        retries[index][code==='502'?0:code==='503'?1:2]++
+      }
+    }
+    columns=retries.map((parts,i)=>({
+      time:clockRange(start+step*i,start+step*(i+1)),total:sum(parts),parts,
+      lines:[['重试总次数',sum(parts),'tipTotal'],...retryLabels.map((l,j)=>[l,parts[j]])]
+    }))
+    $('legend').innerHTML=retryLabels.map((label,j)=>legendItem(colors[j],label,sum(retries.map(b=>b[j])))).join('')
+  }
+  $('axis').classList.toggle('daily',daily)
+  $('axis').innerHTML=(daily?bins.map(b=>dayLabel(b.start)):[0,1,2,3,4].map(i=>fmt(start+i*seconds/4).slice(0,5)))
+    .map(t=>'<span>'+t+'</span>').join('')
+  const peak=Math.max(1,...columns.map(c=>c.total))
+  const unit=10**Math.max(0,Math.floor(Math.log10(peak))-1)
+  const max=peak===1?1:Math.ceil(peak/(unit*2))*unit*2
+  $('scale').innerHTML=(max===1?[1,0]:[max,max/2,0]).map(v=>'<span>'+scaleNumber(v)+'</span>').join('')
+  chart.setAttribute('aria-label',(showTokens?'Token 用量':'请求重试趋势')+' · '+period.selectedOptions[0].text+'，用左右方向键逐柱查看')
+  chart.classList.toggle('daily',daily)
+  // Keep the same DOM nodes across polls, including the hovered or focused bar.
+  if(chart.childElementCount!==count){
+    hideTip()
+    chart.replaceChildren(...columns.map((_,i)=>{
+      const bar=document.createElement('button')
+      bar.className='bar'
+      bar.dataset.index=i
+      bar.tabIndex=i===0?0:-1
+      return bar
+    }))
+  }
+  columns.forEach(({time,parts,lines},i)=>{
+    const bar=chart.children[i]
+    bar.setAttribute('aria-label',time+'，'+lines.map(([k,n])=>k+' '+tokenNumber(n)).join('，'))
+    bar.innerHTML=parts.map((n,k)=>n?'<i style="height:'+n/max*100+'%;background:'+colors[k]+'"></i>':'').join('')
+  })
+  if(activeBar)showTip(activeBar)
+}
+function setChart(tokens){
+  hideTip()
+  showTokens=tokens
+  $('tokenMode').setAttribute('aria-pressed',String(tokens))
+  $('retryMode').setAttribute('aria-pressed',String(!tokens))
+  if(tokens)period.append(dailyOption)
+  else dailyOption.remove()
+  period.value=tokens?tokenPeriod:retryPeriod
+  if(d||usageData)drawChart()
+}
+$('retryMode').onclick=()=>{savePreference(chartPref,'retry');setChart(false)}
+$('tokenMode').onclick=()=>{savePreference(chartPref,'tokens');setChart(true)}
+period.onchange=()=>{
+  hideTip()
+  if(showTokens){
+    tokenPeriod=period.value
+    savePreference(chartPref+'-period',tokenPeriod)
+  }else retryPeriod=period.value
+  drawChart()
+}
+setChart(showTokens)
+
 function overview(){
  $('collab').textContent='跨端协作 · '+d.claims.length+' 项认领'
  $('claims').innerHTML=d.claims.map(c=>'<p class="between"><span style="overflow-wrap:anywhere">'+esc(c.owner)+' · '+esc(c.task)+'</span><small>'+esc(c.project)+' · '+c.count+' 个路径 · '+esc(c.start)+'</small></p>').join('')
 
  const all=d.rows.filter(r=>!r.archived),tries=all.flatMap(r=>r.retry)
  $('stats').innerHTML=[['主会话',all.length,'未归档 · 全部项目','blue'],['进行中',all.filter(active).length,'含重试和长时间无更新','green'],['需关注',all.filter(alerting).length,'异常、重试或无更新','orange'],['自动重试',tries.length,'过去 24 小时 · 次','purple']].map(([label,n,sub,tone],i)=>'<button class="card" data-tab="'+Object.keys(tabs)[i]+'" data-tone="'+tone+'"><span>'+label+'</span><i><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[i]+'"/></svg></i><b>'+n+'</b><small>'+sub+'</small></button>').join('')
- const sec=+$('period').value*3600,start=d.now-sec, bins=Array.from({length:36},()=>[0,0,0]),cols=['var(--chart-blue)','var(--chart-orange)','var(--chart-other)'],labels=['502','503','其他']
- for(const [t,c] of tries)if(t>=start)bins[Math.min(35,Math.floor((t-start)*36/sec))][c=='502'?0:c=='503'?1:2]++
- const sum=b=>b.reduce((x,y)=>x+y,0),max=Math.max(1,...bins.map(sum))
- $('legend').innerHTML=labels.map((l,k)=>'<span><i style="background:'+cols[k]+'"></i>'+l+' <b>'+sum(bins.map(b=>b[k]))+'</b></span>').join('')
- $('chart').innerHTML=bins.map((b,j)=>'<div class="bar" title="'+fmt(start+sec*j/36)+' – '+fmt(start+sec*(j+1)/36)+' · '+labels.map((l,k)=>l+' × '+b[k]).join(' / ')+'">'+b.map((v,k)=>v?'<i style="height:'+v/max*96+'%;background:'+cols[k]+'"></i>':'').join('')+'</div>').join('')
- $('axis').innerHTML=[0,1,2,3,4].map(k=>'<span>'+fmt(start+k*sec/4).slice(0,5)+'</span>').join('')
+ if(!showTokens)drawChart()
  $('procs').textContent=d.processes+' 个 Codex 进程'
  const g=d.gpu
  $('resources').innerHTML=[['CPU',d.cpu],['内存',d.ram],['GPU 0',g?.[0]],['显存',g?g[1]/g[2]*100:null,g?(g[1]/1024).toFixed(1)+' / '+(g[2]/1024).toFixed(1)+' GB':null]].map(([label,n,txt],i)=>'<div class="meter"><div class="between"><small>'+label+'</small><b>'+(txt??(n==null?'不可用':Math.round(n)+'%'))+'</b></div><div class="track"><div style="width:'+(n||0)+'%;background:'+(n>90?'var(--chart-orange)':['var(--chart-blue)','var(--meter-blue)','var(--meter-green)','var(--meter-mint)'][i])+'"></div></div></div>').join('')
@@ -272,7 +440,7 @@ document.onclick=e=>{
 }
 $('drawer').onclose=()=>{chosen='';clearChat();$('details').replaceChildren()};$('close').onclick=()=>$('drawer').close()
 $('prev').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()}
-$('search').oninput=$('source').onchange=()=>{page=0;render()};$('period').onchange=()=>{if(d)overview()}
+$('search').oninput=$('source').onchange=()=>{page=0;render()}
 $('refresh').onclick=load;$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续刷新':'暂停刷新';if(paused)sync('已暂停',true);else load()}
 function button(){$('notice').textContent=notify?'关闭通知':'开启通知'}
 $('notice').onclick=async()=>{if(!notify&&(!window.Notification||await Notification.requestPermission()!=='granted'))return toast('浏览器未允许通知');notify=!notify;savePreference('notify',notify?'on':'off');button();toast(notify?'页面开启时通知会话状态变化':'已关闭通知')}
@@ -485,6 +653,7 @@ try{
 function lockPanel(title){
  clearInterval(poll)
  clearUsage()
+ clearChart()
  sequence++
  ticket=null
  chosen=''
@@ -495,7 +664,7 @@ function lockPanel(title){
  clearChat()
  $('search').value=''
  $('toast').hidden=true
- for(const id of ['rows','claims','stats','chart','legend','filters','details','who','where','identifier','drawerName','warn','resources','count','time','procs','axis','askError'])$(id).replaceChildren()
+ for(const id of ['rows','claims','stats','filters','details','who','where','identifier','drawerName','warn','resources','count','time','procs','askError'])$(id).replaceChildren()
  d=null
  document.querySelector('main').hidden=true
  $('controls').hidden=true

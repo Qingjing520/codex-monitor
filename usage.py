@@ -4,7 +4,8 @@ import hashlib
 import io
 import json
 import time
-from datetime import datetime
+from bisect import bisect_right
+from datetime import datetime, timedelta
 
 import zstandard
 
@@ -18,6 +19,9 @@ FIELDS = (
 LABELS = ("total", "input", "output", "cached", "reasoning")
 ZERO = (0,) * len(FIELDS)
 WINDOWS = {"day": 86400, "week": 7 * 86400, "year": 365 * 86400}
+BAR_COUNT = 36
+# The three chart ranges use the same number of columns, oldest first.
+BAR_SECONDS = {str(h): h * 3600 // BAR_COUNT for h in (1, 6, 24)}
 MAX_RECORD = 256 * 1024
 
 
@@ -45,6 +49,16 @@ def combine(a, b, sign=1):
 
 def public(values):
     return dict(zip(LABELS, values)) if values is not None else None
+
+
+def add_usage(item, values, agent):
+    for k, n in zip(LABELS, values):
+        if n is None:
+            item[k] = None
+        elif item[k] is not None:
+            item[k] += n
+    if agent:
+        item["agent"] += values[0]
 
 
 def timestamp(value):
@@ -230,6 +244,20 @@ class UsageIndex:
         if now is None:
             now = time.time()
         summary = {name: dict(public(ZERO), agent=0) for name in WINDOWS}
+        trend = {
+            hours: [dict(public(ZERO), agent=0) for _ in range(BAR_COUNT)]
+            for hours in BAR_SECONDS
+        }
+        # Calendar days (including today) differ from a rolling 168-hour sum.
+        # Resolve each local midnight separately, including across DST changes.
+        midnight = datetime.fromtimestamp(now).replace(
+            hour=0, minute=0, second=0, microsecond=0, fold=0
+        )
+        starts = [
+            int((midnight - timedelta(days=i)).timestamp()) for i in range(6, -1, -1)
+        ]
+        daily = [dict(public(ZERO), agent=0, start=t) for t in starts]
+        trend["7d"] = daily
         agents = archived = missing = partial = 0
         for _, stats, agent, archive, incomplete in unique.values():
             agents += int(agent)
@@ -245,18 +273,20 @@ class UsageIndex:
                 for name, duration in WINDOWS.items():
                     if age >= duration:
                         continue
-                    item = summary[name]
-                    for k, n in zip(LABELS, values):
-                        if n is None:
-                            item[k] = None
-                        elif item[k] is not None:
-                            item[k] += n
-                    if agent:
-                        item["agent"] += values[0]
+                    add_usage(summary[name], values, agent)
+                if at >= starts[0]:
+                    add_usage(daily[bisect_right(starts, at) - 1], values, agent)
+                if age < WINDOWS["day"]:
+                    # Right-closed intervals (start, end] match the rolling totals.
+                    for hours, step in BAR_SECONDS.items():
+                        offset = int(age // step)
+                        if offset < BAR_COUNT:
+                            add_usage(trend[hours][-1 - offset], values, agent)
         return dict(
             now=int(now),
             rows=rows,
             summary=summary,
+            trend=trend,
             sessions=len(unique),
             agents=agents,
             archived=archived,
