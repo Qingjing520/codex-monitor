@@ -143,6 +143,7 @@ tbody tr:hover{background:var(--hover)}
 .end{padding:14px 20px;border-top:1px solid var(--line)}
 #warn{color:var(--amber)}
 footer{margin-top:20px;line-height:1.8}
+footer a{color:var(--secondary)}
 dialog{background:var(--surface);margin:0 0 0 auto;height:100%;max-height:100%;width:min(465px,100%);padding:25px;border:0;color:inherit;overflow:auto}
 dialog::backdrop{background:var(--scrim)}
 dialog p{overflow-wrap:anywhere;line-height:1.7}
@@ -417,8 +418,8 @@ table.usageTable{font-variant-numeric:tabular-nums}
 <div id="locked" class="panel" role="status">
 <h1 id="lockTitle">正在验证本机访问权限…</h1>
 <div id="lockInfo" hidden>
-<p>请双击桌面上的 Codex Monitor 快捷方式，或在安装目录运行以下命令。启动器会自动打开已授权的新标签页。</p>
-<code>.\start.ps1</code>
+<p>请双击 <b>CodexMonitor.exe</b> 或桌面上的 Codex Monitor 快捷方式。启动器会打开已授权的新标签页。</p>
+<small>源码版也可以在安装目录运行 <b>.\start.ps1</b>。</small>
 <small>出于隐私保护，直接输入网址无法查看会话。请勿分享启动链接。</small>
 </div></div>
 <main hidden><div class="between"><h1>会话概览</h1><div class="muted" id="time"></div></div><p id="warn" hidden></p>
@@ -459,7 +460,7 @@ table.usageTable{font-variant-numeric:tabular-nums}
 <div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="会话来源"><option value="">全部</option></select><input id="search" placeholder="搜索会话、项目或模型" aria-label="搜索会话、项目或模型"></div></div>
 <div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>来源</th><th>模型 / 服务</th><th class="tokenHeading">Token 总计</th><th>重试 · 24h</th><th>最近活动</th><th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
 <details class="panel" style="margin-top:16px"><summary style="font-weight:600;cursor:pointer" id="collab"></summary><p class="muted">来自 Collaboration/active 的文件认领记录。意外中断后记录可能仍保留。</p><div id="claims"></div></details>
-<footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 会话列表不含子代理 · 时间为本地时间</span><button id="stop">停止监控服务</button></footer></main>
+<footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 会话列表不含子代理 · 时间为本地时间 · <a href="/LICENSES.txt" target="_blank" rel="noopener">许可声明</a></span><button id="stop">停止监控服务</button></footer></main>
 <dialog id="drawer" aria-labelledby="drawerName">
 <div class="drawerHead"><div class="between"><h2 id="drawerName">查看会话</h2><button id="close">关闭 ×</button></div>
 <div class="switcher"><button id="showChat" aria-pressed="true">对话记录</button><button id="showInfo" aria-pressed="false">会话详情</button></div></div>

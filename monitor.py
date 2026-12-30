@@ -1,6 +1,8 @@
 """Local-only monitor for Codex session metadata and history."""
 
+import argparse
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -12,7 +14,6 @@ import sys
 import threading
 import time
 import tomllib
-import urllib.request
 import uuid
 import webbrowser
 
@@ -32,12 +33,19 @@ def load_local_module(name):
     return module
 
 
-history = load_local_module("history")
-usage = load_local_module("usage")
+FROZEN = getattr(sys, "frozen", False)
+if FROZEN:
+    # Static imports keep both modules inside the single-file application.
+    import history
+    import usage
+else:
+    history = load_local_module("history")
+    usage = load_local_module("usage")
 usage_index = usage.UsageIndex()
 usage_lock = threading.Lock()
 
-BASE = Path(__file__).resolve().parent
+ASSETS = Path(__file__).resolve().parent
+BASE = Path(sys.executable).resolve().parent if FROZEN else ASSETS
 HOST = "127.0.0.1"
 PORT = 18763
 URL = f"http://{HOST}:{PORT}"
@@ -315,11 +323,23 @@ gpu = None
 
 def gpu_loop():
     global gpu
+    tool = "nvidia-smi"
+    if os.name == "nt":
+        candidates = [
+            Path(os.environ["SystemRoot"]) / "System32" / "nvidia-smi.exe",
+            Path(os.environ.get("ProgramFiles", ""))
+            / "NVIDIA Corporation"
+            / "NVSMI"
+            / "nvidia-smi.exe",
+        ]
+        tool = next((p for p in candidates if p.is_absolute() and p.is_file()), None)
+        if tool is None:
+            return
     while True:
         try:
             result = subprocess.check_output(
                 [
-                    "nvidia-smi",
+                    tool,
                     "--query-gpu=utilization.gpu,memory.used,memory.total",
                     "--format=csv,noheader,nounits",
                 ],
@@ -471,6 +491,8 @@ def find_cli():
     override = os.environ.get("CODEX_MONITOR_CLI")
     if override:
         path = Path(override).expanduser()
+        if os.name == "nt" and path.suffix.lower() != ".exe":
+            return None
         return path if path.is_absolute() and path.is_file() else None
     binary = "codex.exe" if os.name == "nt" else "codex"
     for entry in os.get_exec_path():
@@ -604,7 +626,7 @@ def perform(req, prepare):
     try:
         result = subprocess.run(
             args,
-            cwd=BASE,
+            cwd=HOME if FROZEN else BASE,
             env=env,
             timeout=30,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -681,7 +703,8 @@ def redeem_ticket(ticket, started):
 
 def launch_browser():
     # URL fragments do not go into HTTP requests. The UI clears it immediately.
-    webbrowser.open(URL + "/#login=" + issue_ticket())
+    if not webbrowser.open(URL + "/#login=" + issue_ticket()):
+        raise OSError("No default browser available")
 
 
 # Public assets are an explicit allowlist. Local user files stay inaccessible.
@@ -691,6 +714,10 @@ PUBLIC_ASSETS = {
     "/codex-monitor.png": ("codex-monitor.png", "image/png"),
     "/favicon.ico": ("codex-monitor.ico", "image/x-icon"),
 }
+if FROZEN:
+    PUBLIC_ASSETS["/LICENSES.txt"] = ("LICENSES.txt", "text/plain")
+else:
+    PUBLIC_ASSETS["/LICENSES.txt"] = ("LICENSE", "text/plain")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -745,7 +772,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in PUBLIC_ASSETS:
             filename, content_type = PUBLIC_ASSETS[self.path]
             try:
-                data = (BASE / filename).read_bytes()
+                data = (ASSETS / filename).read_bytes()
             except OSError:
                 return self.send_error(404)
             return self.reply(data, content_type)
@@ -828,19 +855,62 @@ class LocalMonitor(ThreadingHTTPServer):
         super().server_bind()
 
 
-if __name__ == "__main__":
+def main(args):
+    global PORT, URL
+    parser = argparse.ArgumentParser(description="Codex Monitor")
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--silent", action="store_true")
+    parser.add_argument("--check", action="store_true")
+    options = parser.parse_args(args)
+    if not 1024 <= options.port <= 65535:
+        parser.error("port must be between 1024 and 65535")
+    PORT = options.port
+    URL = f"http://{HOST}:{PORT}"
+    if FROZEN and os.name == "nt":
+        # Do not pass the bootloader's private DLL search directory to other apps.
+        import ctypes
+
+        ctypes.windll.kernel32.SetDllDirectoryW(None)
+    if not all((ASSETS / name).is_file() for name, _ in PUBLIC_ASSETS.values()):
+        raise FileNotFoundError("Missing monitor assets")
+    if options.check:
+        return
     try:
         server = LocalMonitor((HOST, PORT), Handler)
     except OSError:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
-            URL + "/health", timeout=2
-        ) as r:
-            if r.read(32) != HEALTH:
-                raise
-        if "--silent" not in sys.argv:
+        # Only reuse a local Monitor. Never follow redirects from a busy port.
+        conn = http.client.HTTPConnection(HOST, PORT, timeout=2)
+        try:
+            conn.request("GET", "/health")
+            response = conn.getresponse()
+            if response.status != 200 or response.read(32) != HEALTH:
+                raise OSError("Port is already in use")
+        finally:
+            conn.close()
+        if not options.silent:
             launch_browser()
-        sys.exit()
-    threading.Thread(target=gpu_loop, daemon=True).start()
-    if "--silent" not in sys.argv:
-        launch_browser()
-    server.serve_forever()
+        return
+    with server:
+        if not options.silent:
+            launch_browser()
+        threading.Thread(target=gpu_loop, daemon=True).start()
+        server.serve_forever()
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (OSError, http.client.HTTPException) as exc:
+        if not FROZEN or os.name != "nt":
+            raise
+        if "--silent" not in sys.argv and "--check" not in sys.argv:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                None,
+                f"无法启动 Codex Monitor（{type(exc).__name__}）。\n"
+                f"请检查本机端口 {PORT}、默认浏览器和临时目录权限。",
+                "Codex Monitor",
+                0x10,
+            )
+        sys.exit(1)

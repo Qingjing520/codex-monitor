@@ -16,3 +16,5 @@
 !/codex-monitor.png
 !/usage.py
 !/test_usage.py
+!/build_windows.py
+!/requirements-build.txt

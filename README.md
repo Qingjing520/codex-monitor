@@ -2,7 +2,24 @@
 
 Codex Monitor 是一个本地会话面板，适合在同一台电脑上同时使用 Codex CLI 和桌面端的人。打开浏览器即可查看任务进度、排查重试、阅读历史消息和管理归档。页面无外部脚本、字体或统计服务。
 
-## Windows 快速安装
+## 下载 Windows x64 便携版
+
+**[直接下载 CodexMonitor.exe](https://github.com/Qingjing520/codex-monitor/releases/latest/download/CodexMonitor.exe)**　·　[下载 ZIP 包](https://github.com/Qingjing520/codex-monitor/releases/latest/download/CodexMonitor-Windows-x64.zip)　·　[版本说明](https://github.com/Qingjing520/codex-monitor/releases/latest)
+
+下载后双击 **CodexMonitor.exe**，默认浏览器会自动打开面板。无需安装 Python、配置环境变量或使用管理员权限。请先在本机用 Codex 创建会话。归档、恢复和删除功能还需要可用的 Codex CLI。
+
+| 下载选项 | 使用方法 |
+| --- | --- |
+| **EXE 单文件版** | 保存到自己的文件夹，双击运行。日常使用可自行创建桌面快捷方式。 |
+| **ZIP 便携包** | 包含相同的 EXE、使用说明和许可声明。先解压，再双击 EXE。 |
+| **源码** | GitHub 的 Code → Download ZIP 提供源码。需要 Python，安装步骤见下文。 |
+
+- **打开与退出**　关闭标签页后服务仍在运行。再次双击会复用本机服务。要退出程序，请在面板底部点击“停止监控服务”。这不会结束 Codex 任务。
+- **升级**　先停止旧版，再替换 EXE。可选配置 `homes.json` 和 `projects.json` 与 EXE 放在同一目录。更新时保留这两个文件。不要在不可信的目录中运行程序。
+- **下载权限**　访问私有仓库的下载链接时，请先登录拥有访问权限的 GitHub 账号。
+- **校验**　便携版暂无代码签名，Windows 可能提示发布者未知。请确认来源，核对 [SHA-256 校验值](https://github.com/Qingjing520/codex-monitor/releases/latest/download/SHA256SUMS.txt)。可在下载目录打开 PowerShell，执行 `Get-FileHash .\CodexMonitor.exe -Algorithm SHA256`。若结果不符，请勿运行。
+
+## 从源码安装（可选）
 
 准备 Python 3.11 或更高版本、较新的浏览器，以及已经在本机使用过的 Codex。将仓库下载或克隆到打算长期保留的目录，在该目录打开 PowerShell，运行以下命令。
 
@@ -23,9 +40,7 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -I monitor.py
 ```
 
-服务监听 `127.0.0.1:18763`。启动器自动打开带有一次性授权的标签页。直接输入地址的新标签页只显示启动提示。需要重新授权时，请再次双击快捷方式或运行启动命令。命令行添加 `--silent` 可只启动服务，之后再次运行不带该参数的命令即可打开面板。
-
-关闭标签页后服务仍会运行。使用页面底部的“停止监控服务”，或在前台运行 Python 的终端按 Ctrl+C 可退出。停止监控不会结束 Codex 任务。更新旧版前请先停止旧服务，再启动新版。
+服务监听 `127.0.0.1:18763`。启动器自动打开带有一次性授权的标签页。直接输入地址的新标签页只显示启动提示。需要重新授权时，请再次双击快捷方式或运行启动命令。添加 `--silent` 可只启动服务。默认端口被其他程序占用时，可以用 `--port 18764` 指定其他本机端口，之后每次启动都使用相同参数。
 
 ## 使用
 
@@ -77,6 +92,19 @@ python -m venv .venv
 
 测试使用临时目录和合成会话，覆盖归档读取、分页、回滚、消息筛选、Token 用量与渠道归属、状态判断、操作确认以及本机访问验证。不会操作现有会话。
 
+## 自行构建 Windows 便携版
+
+使用官方 CPython 3.14 x64 和独立的虚拟环境。构建依赖已固定版本及 Windows x64 安装包的 SHA-256。构建脚本仅复制程序文件和静态资源，在临时目录打包，并运行启动自检。
+
+```powershell
+py -3.14 -m venv .build-venv
+.\.build-venv\Scripts\python.exe -I -m pip install --require-hashes --only-binary=:all: -r requirements-build.txt
+.\.build-venv\Scripts\python.exe -B -m unittest
+.\.build-venv\Scripts\python.exe -I build_windows.py
+```
+
+产物位于 `dist`。发布时将 `CodexMonitor.exe`、`CodexMonitor-Windows-x64.zip` 和 `SHA256SUMS.txt` 作为同一正式版本的附件，保留文件名以便主页链接始终指向最新版。
+
 ## 许可
 
-本项目采用 [MIT 许可证](LICENSE)。
+本项目采用 [MIT 许可证](LICENSE)。便携版附有第三方组件的许可声明，可在面板底部查看。

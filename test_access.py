@@ -104,6 +104,29 @@ class AccessTests(unittest.TestCase):
             self.assertEqual(self.request(url)[0], 404)
         self.snapshot.assert_not_called()
 
+    def test_portable_launch_reuses_local_service_and_opens_authorized_page(self):
+        with patch.object(m.webbrowser, "open", return_value=True) as browser:
+            m.main(["--check"])
+            m.main(["--silent", "--port", str(m.PORT)])
+            browser.assert_not_called()
+            m.main(["--port", str(m.PORT)])
+            browser.assert_called_once()
+            link = browser.call_args.args[0]
+            self.assertTrue(link.startswith(m.URL + "/#login="))
+            ticket = link.split("#login=")[1]
+            self.assertEqual(self.unlock(ticket)[0], 200)
+            self.assertEqual(self.unlock(ticket)[0], 401)
+
+    def test_licenses_use_bundled_assets_only(self):
+        with patch.object(m, "BASE", m.TICKET_DIR):
+            status, body, _ = self.request("/LICENSES.txt")
+            self.assertEqual(status, 200)
+            self.assertIn(b"MIT License", body)
+            self.assertEqual(
+                self.request("/")[1], (m.ASSETS / "index.html").read_bytes()
+            )
+            self.assertEqual(self.request("/build_windows.py")[0], 404)
+
     def test_public_pages_and_locked_endpoints(self):
         self.assertEqual(self.request("/health")[:2], (200, m.HEALTH))
         status, body, headers = self.request("/")
