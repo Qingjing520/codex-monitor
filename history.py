@@ -146,11 +146,7 @@ def rollout_path(root, tid, stored):
     return path
 
 
-def load_page(root, tid, stored, params):
-    query = params.get("query", "").strip().casefold()
-    before = params.get("before", "")
-    if len(query) > 256 or (before and not re.fullmatch(r"[0-9]{1,10}", before)):
-        raise HistoryError("检索参数无效。")
+def read_all(root, tid, stored):
     try:
         path = rollout_path(root, tid, stored)
     except ValueError as exc:
@@ -173,6 +169,55 @@ def load_page(root, tid, stored, params):
                 raise HistoryError("压缩历史文件暂时无法读取。")
         else:
             rows, skipped = read_log(fp, tid)
+    return rows, skipped
+
+
+def find(root, tid, stored, query):
+    rows, skipped = read_all(root, tid, stored)
+    count = 0
+    for row in rows:
+        text = row["text"]
+        pos = text.casefold().find(query)
+        if pos < 0:
+            continue
+        count += 1
+        start = max(0, pos - 50)
+        end = pos + len(query) + 80
+        excerpt = (
+            ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+        )
+    return (dict(count=count, excerpt=excerpt) if count else None), skipped
+
+
+def markdown(root, tid, stored):
+    rows, skipped = read_all(root, tid, stored)
+    parts = ["# Codex 对话记录"]
+    if skipped:
+        parts.append("> 部分记录无法读取，导出可能不完整。")
+    for row in rows:
+        by = (
+            "用户"
+            if row["role"] == "user"
+            else "Codex · 进度" if row["progress"] else "Codex"
+        )
+        stamp = ""
+        if row["ts"] is not None:
+            stamp = datetime.fromtimestamp(row["ts"]).strftime(" · %Y-%m-%d %H:%M:%S")
+        text = row["text"]
+        # Keep embedded HTML, URLs and code inert when viewed in Markdown.
+        fence = "`" * max(
+            3, 1 + max((len(m[0]) for m in re.finditer(r"`+", text)), default=0)
+        )
+        parts.append(f"## {by}{stamp}\n\n{fence}text\n{text}\n{fence}")
+    return dict(markdown="\n\n".join(parts) + "\n", skipped=skipped, total=len(rows))
+
+
+def load_page(root, tid, stored, params):
+    query = params.get("query", "").strip().casefold()
+    before = params.get("before", "")
+    if len(query) > 256 or (before and not re.fullmatch(r"[0-9]{1,10}", before)):
+        raise HistoryError("检索参数无效。")
+    rows, skipped = read_all(root, tid, stored)
     for no, msg in enumerate(rows):
         msg["no"] = no
     matches = [

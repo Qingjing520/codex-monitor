@@ -35,11 +35,17 @@ def load_local_module(name):
 
 FROZEN = getattr(sys, "frozen", False)
 if FROZEN:
-    # Static imports keep both modules inside the single-file application.
+    # Static imports keep local modules inside the single-file application.
     import history
+    import insights
+    import power
+    import tray
     import usage
 else:
     history = load_local_module("history")
+    insights = load_local_module("insights")
+    power = load_local_module("power")
+    tray = load_local_module("tray")
     usage = load_local_module("usage")
 usage_index = usage.UsageIndex()
 usage_lock = threading.Lock()
@@ -52,6 +58,9 @@ URL = f"http://{HOST}:{PORT}"
 HOME = Path.home()
 cache = {}
 logcache = {}
+activity_cache = {}
+network_cache = {}
+network_index = usage.UsageIndex()
 
 
 def connect(p):
@@ -103,15 +112,16 @@ def _event_tail(path, size):
         return bytes(tail)
 
 
-def events(root, path, tid):
+def events(root, path, tid, *, strict=False):
     if not path:
         return None, [], 0, usage.Origin()
     path = history.rollout_path(root, tid, path)
     stat = path.stat()
     revision = (stat.st_mtime_ns, stat.st_size, stat.st_ino, path.suffix)
-    if path in cache and cache[path][0] == revision:
-        return cache[path]
-    header = usage.file_origin(path, tid)
+    key = (path, tid, strict)
+    if key in cache and cache[key][0] == revision:
+        return cache[key]
+    header = usage.file_origin(path, tid, strict=strict)
     data = _event_tail(path, stat.st_size)
     if len(data) > TAIL_SIZE:
         data = data.partition(b"\n")[2]
@@ -124,22 +134,42 @@ def events(root, path, tid):
             if record["type"] != "event_msg":
                 continue
             payload = record["payload"]
-            kind = payload["type"]
+            kind = insights.event_kind(payload)
+            if kind == "task_complete" and payload.get("error"):
+                kind = "task_failed"
             if kind == "item_completed" and payload["item"]["type"] == "UserMessage":
                 kind = "user_message"
-            if kind in TERMINAL or kind in PENDING or kind == "error":
+            if (
+                kind in TERMINAL
+                or kind in PENDING
+                or kind in ("error", "task_failed", "retrying")
+            ):
                 ts = datetime.fromisoformat(record["timestamp"]).timestamp()
-                seen.append((int(ts), kind))
+                seen.append((ts if strict else int(ts), kind))
                 if len(seen) == 6:
                     break
         except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
             # Never reach past a damaged tail to find an older completion.
             break
+    if activity_cache.get((root, tid), (None,))[0] != revision:
+        info = insights.activity(data)
+        if info["start"] is None and info["signal"] in (
+            "tool",
+            "waiting",
+            "busy",
+            "retry",
+        ):
+            info["start"] = insights.earlier_start(
+                path, stat.st_size - len(data), info["last"]
+            )
+    else:
+        info = activity_cache[root, tid][1]
     after = path.stat()
     if revision != (after.st_mtime_ns, after.st_size, after.st_ino, path.suffix):
         return None, [], int(after.st_mtime), header
-    cache[path] = (revision, seen, int(stat.st_mtime), header)
-    return cache[path]
+    activity_cache[(root, tid)] = (revision, info)
+    cache[key] = (revision, seen, int(stat.st_mtime), header)
+    return cache[key]
 
 
 def state(ev, latest, live, retries, now, failed):
@@ -154,6 +184,8 @@ def state(ev, latest, live, retries, now, failed):
         and live
     ):
         return "retry"
+    if kind == "task_failed":
+        return "failed"
     if kind in ("turn_aborted", "task_complete", "error"):
         return {"turn_aborted": "stop", "task_complete": "done", "error": "failed"}[
             kind
@@ -172,9 +204,43 @@ def main_thread_filter(fields):
     return "coalesce(source,'') not like '%subagent%'" if "source" in fields else "1"
 
 
-def collect(root, procs, now, warnings, target=None):
+def resume_profiles():
+    """Map provider IDs to explicitly configured local CLI profiles only."""
+    path = BASE / "resume-profiles.json"
+    try:
+        if path.stat().st_size > 65536:
+            return {}
+        mapping = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    if not isinstance(mapping, dict):
+        return {}
+    return {
+        name.casefold(): profile
+        for name, profile in mapping.items()
+        if name
+        and isinstance(profile, str)
+        and re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}", profile)
+    }
+
+
+def collect(
+    root,
+    procs,
+    now,
+    warnings,
+    target=None,
+    *,
+    power_files=None,
+    rollouts=None,
+    inspection=None,
+):
+    checking = power_files is not None
+    profiles = {} if checking or target else resume_profiles()
     db = dbpath(root, "state")
     if not db:
+        if checking:
+            raise ValueError("No state database")
         return []
     conn = connect(db)
     try:
@@ -193,9 +259,11 @@ def collect(root, procs, now, warnings, target=None):
             "archived",
             "archived_at",
             "rollout_path",
+            "tokens_used",
         ]
         query = ",".join(x if x in fields else "NULL AS " + x for x in cols)
-        base = f"select {query} from threads where {main_thread_filter(fields)} "
+        condition = "1" if checking else main_thread_filter(fields)
+        base = f"select {query} from threads where {condition} "
         if target:
             rows = conn.execute(base + "and id=?", (target,)).fetchall()
         else:
@@ -224,23 +292,26 @@ def collect(root, procs, now, warnings, target=None):
             if limit < offset:
                 offset, seen = 0, []
             recent = conn.execute(
-                """select thread_id,ts,target,substr(feedback_log_body,-450) from logs
+                """select thread_id,ts,ts_nanos,target,substr(feedback_log_body,-450) from logs
                 where id>? and id<=? and ts>=? and thread_id is not null and (target='codex_core::responses_retry' or
                 (target='codex_core::session::turn' and level in ('WARN','ERROR'))) order by id""",
                 (offset, limit, now - 86400),
             )
             seen = [e for e in seen if e[1] >= now - 86400]
-            for tid, ts, target, msg in recent:
+            for tid, ts, nanos, target, msg in recent:
+                msg = msg or ""
                 if target.endswith("responses_retry"):
-                    code = re.search(r"http_status_code=(\d{3})", msg)
-                    seen.append((tid, ts, code[1] if code else "其他"))
+                    code = insights.CODE.search(msg)
+                    seen.append((tid, ts, nanos, code[1] if code else "其他"))
                 elif (
                     "unexpected status" in msg.lower()
                     or "stream disconnected" in msg.lower()
+                    or insights.TIMEOUT.search(msg)
                 ):
-                    seen.append((tid, ts, "fail"))
+                    seen.append((tid, ts, nanos, "fail"))
             logcache[logs] = (limit, seen)
-            for tid, ts, code in seen:
+            for tid, ts, nanos, code in sorted(seen, key=lambda e: (e[1], e[2] or 0)):
+                ts += (nanos or 0) / 1_000_000_000
                 if code == "fail":
                     failures[tid] = ts
                 else:
@@ -255,14 +326,36 @@ def collect(root, procs, now, warnings, target=None):
         ts, proc = touch.get(i, (0, ""))
         m = re.match("pid:(\\d+):", proc or "")
         pid = int(m[1]) if m else 0
-        live = pid in procs and ts >= procs[pid] - 2
+        if procs is None:
+            # Single-target validation must recheck the PID, but need not
+            # enumerate the entire machine twice per entry in a batch.
+            live = False
+            if pid:
+                try:
+                    process = psutil.Process(pid)
+                    live = (
+                        process.name().lower() in ("codex.exe", "codex")
+                        and ts >= process.create_time() - 2
+                    )
+                except psutil.NoSuchProcess:
+                    pass
+                except (psutil.Error, OSError, OverflowError, ValueError) as exc:
+                    raise Refused("无法核对关联进程，请稍后再试。") from exc
+        else:
+            live = pid in procs and ts >= procs[pid] - 2
         try:
-            revision, ev, stamp, header = events(root, r["rollout_path"] or "", i)
+            revision, ev, stamp, header = events(
+                root, r["rollout_path"] or "", i, strict=checking
+            )
         except (ImportError, OSError, ValueError):
+            if checking:
+                raise
             revision, ev, stamp, header = None, [], 0, usage.Origin()
         source = usage.merge_origin(usage.origin(r["source"], r["originator"]), header)
-        if source.agent:
+        if source.agent and not checking:
             continue
+        if rollouts is not None and revision:
+            rollouts[store_id(root), i] = (root, r["rollout_path"])
         latest = max(ts, stamp, r["updated_at"] or 0)
         status = state(ev, latest, live, retry[i], now, failures.get(i, 0))
         client = usage.CHANNEL_LABELS[source.channel]
@@ -270,6 +363,79 @@ def collect(root, procs, now, warnings, target=None):
         # The presence of a process is only a hint. Archiving and deletion
         # require a positive end marker, even after a lost PID or an error.
         blocked = ""
+        cached, info = activity_cache.get((root, i), (None, {}))
+        if not revision or cached != revision:
+            info = {}
+        status, details = insights.describe(
+            info, status, live, retry[i], failures.get(i), now
+        )
+        if checking:
+            path = history.rollout_path(root, i, r["rollout_path"])
+            power_files[path] = (i, revision)
+            end, kind = ev[0] if ev else (0, "")
+            stable = (
+                revision
+                and end
+                and end < now + 1
+                and logs
+                and info.get("signal") in ("done", "failed", "stop")
+                and info.get("end") == end
+                and all(at < end for at, _ in retry[i])
+                # A final error log can be flushed after its own end event.
+                # Only a later retry or new turn means the task is working again.
+                and (
+                    kind in ("turn_aborted", "task_failed") or failures.get(i, 0) < end
+                )
+            )
+            outcome = "waiting"
+            if stable and kind == "task_complete":
+                outcome = "done"
+            elif stable and kind in ("turn_aborted", "task_failed"):
+                outcome = "unsuccessful"
+            if inspection is not None:
+                key = store_id(root), i
+                inspection.metrics[key] = (
+                    r["tokens_used"],
+                    tuple(at for at, _ in retry[i]),
+                )
+                if outcome == "waiting":
+                    reason = details["evidence"]
+                    if not revision:
+                        reason = "记录正在变化或无法核对"
+                    elif kind == "error" or status == "failed":
+                        reason = "出现错误，尚未确认重试是否结束"
+                    elif status in ("done", "stop", "archived"):
+                        reason = "结束时间和日志顺序尚未核实"
+                    inspection.blockers[key] = dict(
+                        name=history.sanitize((r["name"] or "会话 " + i[:8])[:100]),
+                        canExpire=bool(
+                            revision
+                            and live
+                            and status == "waiting"
+                            and info.get("requests") == 1
+                            and not info.get("tools")
+                            and info.get("pendingSince") == info.get("last")
+                            and info.get("last", 0)
+                            >= max(
+                                ts,
+                                failures.get(i, 0),
+                                retry[i][-1][0] if retry[i] else 0,
+                            )
+                            and kind in PENDING
+                        ),
+                        client="子代理" if source.agent else client,
+                        archived=archived,
+                        status=status,
+                        reason=reason,
+                        started=details["started"],
+                        activity=details["activity"],
+                        pendingSince=details["pendingSince"],
+                        tools=details["tools"],
+                        requests=details["requests"],
+                    )
+            # Renames, pinning and other metadata changes are not new work.
+            result.append((i, (outcome, (end, kind))))
+            continue
         if not logs or not ev:
             blocked = "缺少日志或明确的结束记录，已暂停归档和删除。"
         elif ev[0][1] not in TERMINAL:
@@ -281,6 +447,11 @@ def collect(root, procs, now, warnings, target=None):
             blocked = "检测到重试或失败记录，无法确认之后已结束。"
         if CLI is None:
             blocked = "未找到 Codex 可执行文件，可设置 CODEX_MONITOR_CLI。"
+        if (
+            status in ("tool", "waiting", "busy", "retry", "quiet", "recent")
+            and not blocked
+        ):
+            blocked = "检测到后续活动，已暂停归档和删除。"
         # Restoring visibility does not resume a turn or remove any history.
         # Older archives can lack lifecycle events and process records.
         restore_blocked = blocked
@@ -288,6 +459,7 @@ def collect(root, procs, now, warnings, target=None):
             if CLI is not None and not live:
                 restore_blocked = ""
             status = "archived"
+            details["evidence"] = insights.EXPLAIN[status]
         version = hashlib.sha256(
             repr((tuple(r), revision, ev[:1])).encode()
         ).hexdigest()
@@ -306,13 +478,17 @@ def collect(root, procs, now, warnings, target=None):
                 cwd=(r["cwd"] or "").removeprefix("\\\\?\\"),
                 model=r["model"] or "—",
                 provider=r["model_provider"] or "—",
+                resumeProfile=profiles.get(
+                    str(r["model_provider"] or "").casefold(), ""
+                ),
                 effort=r["reasoning_effort"] or "—",
                 pid=pid if live else None,
                 last=latest,
                 status=status,
+                **details,
                 events=ev,
-                retry=retry[i],
-                failed=failures.get(i),
+                retry=[(int(t), code) for t, code in retry[i]],
+                failed=int(failures[i]) if i in failures else None,
             )
         )
     return result
@@ -387,6 +563,40 @@ def processes():
         ]:
             procs[p.pid] = p.info["create_time"]
     return procs
+
+
+def script_processes():
+    """Optional guard. Never inspect arguments, source paths or environment."""
+    names = {
+        "python.exe",
+        "pythonw.exe",
+        "python3.exe",
+        "rscript.exe",
+        "julia.exe",
+        "matlab.exe",
+    }
+    own = {os.getpid()}
+    me = psutil.Process()
+    parent = me.parent()
+    if (
+        parent
+        and parent.name().lower() == me.name().lower()
+        and parent.create_time() >= me.create_time() - 5
+    ):
+        own.add(parent.pid)
+    found = []
+    for p in psutil.process_iter(["name", "create_time"]):
+        name = (p.info["name"] or "").lower()
+        if name in names and p.pid not in own:
+            found.append(
+                dict(
+                    name=f"{name} · PID {p.pid}",
+                    status="script",
+                    started=p.info["create_time"],
+                    reason="已开启独立脚本保护，等待此进程退出",
+                )
+            )
+    return found
 
 
 def store_id(root):
@@ -465,13 +675,51 @@ def snapshot():
     procs = processes()
     warnings = []
     data = []
+    signals = defaultdict(list)
+    rollouts = {}
     for root in stores(warnings).values():
         try:
-            data.extend(collect(root, procs, now, warnings))
+            data.extend(collect(root, procs, now, warnings, rollouts=rollouts))
         except Exception as e:
             warnings.append(root.name + " 读取异常 " + type(e).__name__)
+            continue
+        try:
+            logs = dbpath(root, "logs")
+            if logs:
+                conn = connect(logs)
+                try:
+                    network_cache[logs] = insights.observations(
+                        conn, network_cache.get(logs, (0, [])), now, days=30
+                    )
+                finally:
+                    conn.close()
+                rid = store_id(root)
+                for at, tid, code, retry in network_cache[logs][1]:
+                    signals[rid, tid].append((at, code, retry))
+        except (OSError, sqlite3.Error, ValueError):
+            warnings.append(root.name + " 网络日志暂不可用")
+    indexed = {}
+
+    def read_completions(key):
+        try:
+            root, stored = rollouts[key]
+            path = history.rollout_path(root, key[1], stored)
+            indexed[key] = network_index.read(path, key[1]).completions
+        except (KeyError, OSError, ValueError, RuntimeError, usage.zstandard.ZstdError):
+            if "部分网络恢复记录暂不可用" not in warnings:
+                warnings.append("部分网络恢复记录暂不可用")
+        return indexed.get(key, ())
+
+    try:
+        signals, completed = insights.journal(
+            TICKET_DIR / f"health-{PORT}.sqlite", data, signals, now, read_completions
+        )
+    except (OSError, sqlite3.Error):
+        warnings.append("网络历史无法保存，本次仅显示现有日志")
+        completed = {key: read_completions(key) for key in signals if key in rollouts}
     return dict(
         now=now,
+        network=insights.network(data, signals, now, completed, days=30),
         claims=claims(warnings),
         rows=data,
         cpu=psutil.cpu_percent(),
@@ -484,6 +732,69 @@ def snapshot():
 
 lock = threading.Lock()
 last = None
+
+
+def current_status():
+    global last
+    with lock:
+        if not last or not 0 <= time.time() - last["now"] < 3:
+            last = snapshot()
+        return last
+
+
+def inspect_work():
+    """Fresh, unfiltered view of every configured store, including subagents.
+
+    An unindexed rollout can represent a new task. Never infer idleness from
+    an empty UI, a missing PID, or the absence of a recent log message.
+    """
+
+    def unreadable(error):
+        raise error
+
+    with lock:
+        warnings = []
+        roots = stores(warnings)
+        rows = power.Inspection()
+        revisions = []
+        procs = processes()
+        now = int(time.time())
+        for key, root in roots.items():
+            paths = {}
+            records = collect(
+                root, procs, now, warnings, power_files=paths, inspection=rows
+            )
+            for tid, record in records:
+                rows[key, tid] = record
+            found = set()
+            for folder in ("sessions", "archived_sessions"):
+                base = root / folder
+                if not base.exists():
+                    continue
+                for directory, _, files in os.walk(base, onerror=unreadable):
+                    for filename in files:
+                        if filename.startswith("rollout-") and filename.endswith(
+                            (".jsonl", ".jsonl.zst")
+                        ):
+                            found.add((Path(directory) / filename).resolve())
+            if found != paths.keys() or len(paths) != len(records):
+                raise ValueError("Incomplete rollout index")
+            revisions.extend(
+                (key, tid, path, revision) for path, (tid, revision) in paths.items()
+            )
+        if warnings or not rows:
+            raise ValueError("Missing session data")
+        # An earlier store may have changed while another one was being read.
+        for key, tid, path, revision in revisions:
+            stat = path.stat()
+            if revision != (stat.st_mtime_ns, stat.st_size, stat.st_ino, path.suffix):
+                rows[key, tid] = ("waiting", None)
+                rows.blockers[key, tid] = dict(
+                    name="会话 " + tid[:8],
+                    status="unknown",
+                    reason="检查期间记录已变化",
+                )
+        return frozenset(roots), rows
 
 
 def find_cli():
@@ -521,7 +832,7 @@ class Refused(Exception):
     pass
 
 
-def history_page(req):
+def history_page(req, *, export=False):
     root = stores().get(req.get("root"))
     tid = req.get("id", "")
     if not root or str(uuid.UUID(tid)) != tid:
@@ -544,6 +855,8 @@ def history_page(req):
         path = history.rollout_path(root, tid, row[0])
         if usage.file_origin(path, tid).agent:
             raise Refused("仅支持主会话记录。")
+        if export:
+            return history.markdown(root, tid, row[0])
         return history.load_page(root, tid, row[0], req)
     except ValueError as exc:
         raise Refused("未能核对会话文件或记录。") from exc
@@ -551,6 +864,64 @@ def history_page(req):
         raise Refused(str(e)) from e
     except FileNotFoundError:
         raise Refused("找不到本地对话记录，请刷新后重试。")
+
+
+search_lock = threading.Lock()
+
+
+def search_history(req):
+    query = req.get("query", "").strip().casefold()
+    if not 1 <= len(query) <= 256:
+        raise Refused("请缩短或填写检索词。")
+    if not search_lock.acquire(blocking=False):
+        raise Refused("正在进行另一次全文检索，请稍后再试。")
+    try:
+        matches = []
+        skipped = 0
+        warnings = []
+        for rid, root in stores(warnings).items():
+            try:
+                db = dbpath(root, "state")
+                if not db:
+                    continue
+                conn = connect(db)
+                try:
+                    fields = {
+                        col[1] for col in conn.execute("pragma table_info(threads)")
+                    }
+                    rows = conn.execute(
+                        f"select id, rollout_path from threads where {main_thread_filter(fields)}"
+                    ).fetchall()
+                finally:
+                    conn.close()
+            except (OSError, sqlite3.Error):
+                skipped += 1
+                continue
+            for tid, stored in rows:
+                try:
+                    if not stored or str(uuid.UUID(tid)) != tid:
+                        skipped += 1
+                        continue
+                    path = history.rollout_path(root, tid, stored)
+                    if usage.file_origin(path, tid).agent:
+                        continue
+                    hit, partial = history.find(root, tid, stored, query)
+                    skipped += int(bool(partial))
+                    if hit:
+                        matches.append(dict(id=tid, root=rid, **hit))
+                except (
+                    history.HistoryError,
+                    ImportError,
+                    OSError,
+                    TypeError,
+                    ValueError,
+                    AttributeError,
+                    RecursionError,
+                ):
+                    skipped += 1
+        return dict(matches=matches, skipped=skipped + len(warnings))
+    finally:
+        search_lock.release()
 
 
 def validate_target(action, root, tid, version):
@@ -569,7 +940,7 @@ def validate_target(action, root, tid, version):
     ):
         raise Refused("自定义数据库路径需要手动核对，未执行操作。")
     warnings = []
-    rows = collect(root, processes(), int(time.time()), warnings, tid)
+    rows = collect(root, None, int(time.time()), warnings, tid)
     if len(rows) != 1 or rows[0]["version"] != version:
         raise Refused("会话已变更或已移除，请刷新后重新选择。")
     row = rows[0]
@@ -708,9 +1079,12 @@ def launch_browser():
 
 
 # Public assets are an explicit allowlist. Local user files stay inaccessible.
+# An installed update can stage its UI separately while an older process
+# continues serving its original assets until a normal restart.
+UI = "ui/" if not FROZEN and (ASSETS / "ui" / "index.html").is_file() else ""
 PUBLIC_ASSETS = {
-    "/": ("index.html", "text/html"),
-    "/app.js": ("app.js", "application/javascript"),
+    "/": (UI + "index.html", "text/html"),
+    "/app.js": (UI + "app.js", "application/javascript"),
     "/codex-monitor.png": ("codex-monitor.png", "image/png"),
     "/favicon.ico": ("codex-monitor.ico", "image/x-icon"),
 }
@@ -752,20 +1126,25 @@ class Handler(BaseHTTPRequestHandler):
         )
 
     def do_GET(self):
-        global last
         if not self.valid():
             return self.send_error(403)
-        if self.path in ("/api/status", "/api/usage"):
+        if self.path in ("/api/status", "/api/usage", "/api/power"):
             if not self.authenticated():
                 return self.send_error(401)
+            if self.path == "/api/power":
+                return self.reply(
+                    json.dumps(self.server.power.status()).encode(), "application/json"
+                )
             if self.path == "/api/usage":
                 return self.reply(
                     json.dumps(usage_snapshot()).encode(), "application/json"
                 )
-            with lock:
-                if not last or time.time() - last["now"] >= 3:
-                    last = snapshot()
-                data = json.dumps(last, ensure_ascii=False).encode()
+            desktop = self.server.desktop
+            self.server.panel_seen.set()
+            result = dict(
+                current_status(), tray=desktop.settings() if desktop else None
+            )
+            data = json.dumps(result, ensure_ascii=False).encode()
             return self.reply(data, "application/json")
         if self.path == "/health":
             return self.reply(HEALTH, "text/plain")
@@ -803,10 +1182,63 @@ class Handler(BaseHTTPRequestHandler):
             )
         if not self.authenticated():
             return self.send_error(401)
-        if self.path in ("/api/prepare", "/api/commit", "/api/history"):
+        if self.path in (
+            "/api/power/prepare",
+            "/api/power/confirm",
+            "/api/power/cancel",
+        ):
+            if (
+                self.headers.get("X-Monitor") != "power"
+                or self.headers.get_content_type() != "application/json"
+            ):
+                return self.send_error(403)
+            plan = self.server.power
+            try:
+                req = json.loads(body)
+                if self.path == "/api/power/cancel" and req == {}:
+                    result = plan.cancel()
+                elif not self.server.desktop or not self.server.desktop.visible:
+                    raise power.Refused("Windows 托盘不可用，无法启用自动关机。")
+                elif (
+                    self.path == "/api/power/prepare"
+                    and isinstance(req, dict)
+                    and set(req) <= {"grace", "guard", "wait", "until"}
+                ):
+                    result = plan.prepare(**req)
+                elif (
+                    self.path == "/api/power/confirm"
+                    and isinstance(req, dict)
+                    and set(req) == {"token"}
+                    and isinstance(req["token"], str)
+                ):
+                    result = plan.confirm(req["token"])
+                else:
+                    return self.send_error(400)
+            except power.Refused as exc:
+                return self.reply(
+                    json.dumps({"error": str(exc)}).encode(), "application/json", 409
+                )
+            except (ValueError, RecursionError):
+                return self.send_error(400)
+            return self.reply(json.dumps(result).encode(), "application/json")
+        if self.path == "/api/notifications":
+            if self.headers.get("X-Monitor") != "notifications":
+                return self.send_error(403)
+            if body not in (b"on", b"off"):
+                return self.send_error(400)
+            desktop = self.server.desktop
+            if not desktop or not desktop.visible:
+                return self.send_error(503)
+            try:
+                state = desktop.set_enabled(body == b"on")
+            except OSError:
+                return self.send_error(503)
+            return self.reply(json.dumps(state).encode(), "application/json")
+        reads = ("/api/history", "/api/export", "/api/search")
+        if self.path in ("/api/prepare", "/api/commit", *reads):
             if (
                 self.headers.get("X-Monitor")
-                != ("history" if self.path == "/api/history" else "manage")
+                != ("history" if self.path in reads else "manage")
                 or self.headers.get_content_type() != "application/json"
             ):
                 return self.send_error(403)
@@ -817,8 +1249,10 @@ class Handler(BaseHTTPRequestHandler):
                     isinstance(v, str) for v in req.values()
                 ):
                     return self.send_error(400)
-                if self.path == "/api/history":
-                    result = history_page(req)
+                if self.path == "/api/search":
+                    result = search_history(req)
+                elif self.path in reads:
+                    result = history_page(req, export=self.path == "/api/export")
                 else:
                     with lock:
                         result = perform(req, self.path == "/api/prepare")
@@ -834,6 +1268,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.path != "/stop" or self.headers.get("X-Monitor") != "stop":
             return self.send_error(403)
+        self.server.power.cancel(close=True)
         self.reply(b"ok", "text/plain")
         threading.Thread(target=self.server.shutdown, daemon=True).start()
 
@@ -843,9 +1278,57 @@ class LocalMonitor(ThreadingHTTPServer):
     allow_reuse_address = False
 
     def __init__(self, *args, **kwargs):
+        self.desktop = None
+        self.power = power.Plan(
+            self.check_work,
+            power.shutdown_windows,
+            self.power_alert,
+            scripts=script_processes,
+        )
+        self.panel_seen = threading.Event()
+        self.opening_until = 0
         self.access_token = secrets.token_urlsafe(32)
         self.started = time.time()
         super().__init__(*args, **kwargs)
+        self.power.report_path = TICKET_DIR / f"last-plan-{self.server_port}.json"
+        self.power.report = power.read_report(self.power.report_path)
+
+    def check_work(self):
+        result = inspect_work()
+        if not self.desktop or not self.desktop.visible or self.desktop.stop.is_set():
+            raise ValueError("Tray unavailable")
+        return result
+
+    def power_alert(self, text):
+        if not self.desktop or not self.desktop.balloon(
+            "Codex Monitor · 自动关机", text
+        ):
+            raise OSError("Tray unavailable")
+
+    def shutdown(self):
+        self.power.cancel(close=True)
+        super().shutdown()
+
+    def server_close(self):
+        self.power.cancel(close=True)
+        super().server_close()
+
+    def open_panel(self):
+        # Wait for the newly launched page to authenticate and render its title.
+        if not self.panel_seen.is_set() and time.monotonic() < self.opening_until:
+            return
+        if self.panel_seen.is_set() and os.name == "nt":
+            if tray.focus_panel(f"Codex Monitor · 本地会话 ({self.server_port})"):
+                return
+        if self.desktop and self.desktop.stop.is_set():
+            return
+        self.panel_seen.clear()
+        self.opening_until = time.monotonic() + 8
+        try:
+            launch_browser()
+        except Exception:
+            self.opening_until = 0
+            raise
 
     def server_bind(self):
         import socket
@@ -871,7 +1354,9 @@ def main(args):
         import ctypes
 
         ctypes.windll.kernel32.SetDllDirectoryW(None)
-    if not all((ASSETS / name).is_file() for name, _ in PUBLIC_ASSETS.values()):
+    required = [name for name, _ in PUBLIC_ASSETS.values()]
+    required.extend(f"tray-{key}.ico" for key in tray.BADGES)
+    if not all((ASSETS / name).is_file() for name in required):
         raise FileNotFoundError("Missing monitor assets")
     if options.check:
         return
@@ -891,10 +1376,25 @@ def main(args):
             launch_browser()
         return
     with server:
-        if not options.silent:
-            launch_browser()
-        threading.Thread(target=gpu_loop, daemon=True).start()
-        server.serve_forever()
+        if os.name == "nt":
+            server.desktop = tray.Desktop(
+                ASSETS,
+                TICKET_DIR / f"muted-{PORT}",
+                current_status,
+                server.open_panel,
+                server.shutdown,
+            )
+            server.desktop.power = server.power
+            server.desktop.start()
+        try:
+            if not options.silent:
+                server.open_panel()
+            threading.Thread(target=gpu_loop, daemon=True).start()
+            server.serve_forever()
+        finally:
+            server.power.cancel(close=True)
+            if server.desktop:
+                server.desktop.close()
 
 
 if __name__ == "__main__":

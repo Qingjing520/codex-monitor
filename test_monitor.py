@@ -38,6 +38,27 @@ class MonitorTests(unittest.TestCase):
     def raw(self):
         return b"\n".join(json.dumps(rec).encode() for rec in self.data) + b"\n"
 
+    def test_resume_profiles_are_optional_and_shell_safe(self):
+        with patch.object(monitor, "BASE", self.root):
+            config = self.root / "resume-profiles.json"
+            self.assertEqual(monitor.resume_profiles(), {})
+            for invalid in ("[", "[]", "true", " " * 65537):
+                config.write_text(invalid, encoding="utf-8")
+                self.assertEqual(monitor.resume_profiles(), {})
+            config.write_text(
+                json.dumps(
+                    {
+                        "Demo": "work_1.dev-sample",
+                        "other": None,
+                        "bad": "x & echo text",
+                        "arg": "--help",
+                        "line": "x\n",
+                    }
+                ),
+                encoding="utf-8-sig",
+            )
+            self.assertEqual(monitor.resume_profiles(), {"demo": "work_1.dev-sample"})
+
     def test_optional_homes_are_local_and_deduplicated(self):
         extra = self.root / "example"
         config = self.root / "homes.json"
@@ -170,6 +191,142 @@ class MonitorTests(unittest.TestCase):
     def current_row(self):
         return monitor.collect(self.root, {}, 1800000000, [])[0]
 
+    def power_result(self):
+        with patch.object(monitor, "stores", return_value={self.store: self.root}):
+            return monitor.inspect_work()[1][self.store, self.tid][0]
+
+    def test_power_counts_hidden_agent_and_archived_work(self):
+        self.create_session(archived=True)
+        with sqlite3.connect(self.root / "state_1.sqlite") as db:
+            db.execute("update threads set source='subagent'")
+        db.close()
+        self.event("task_complete")
+        self.event("task_started")
+        self.path.write_bytes(self.raw())
+        self.assertEqual(monitor.collect(self.root, {}, 1800000000, []), [])
+        self.assertEqual(self.power_result(), "waiting")
+        self.event("task_complete")
+        self.path.write_bytes(self.raw())
+        self.assertEqual(self.power_result(), "done")
+        self.event("task_complete", error={"message": "synthetic"})
+        self.path.write_bytes(self.raw())
+        self.assertEqual(self.power_result(), "unsuccessful")
+        self.event("turn_aborted")
+        self.path.write_bytes(self.raw())
+        self.assertEqual(self.power_result(), "unsuccessful")
+
+    def test_power_missing_or_unindexed_data(self):
+        self.create_session()
+        self.event("task_complete")
+        self.path.write_bytes(self.raw() + b'{"bad":')
+        self.assertEqual(self.power_result(), "waiting")
+        self.path.write_bytes(self.raw())
+        self.assertEqual(self.power_result(), "done")
+        other = self.path.with_name("rollout-other.jsonl")
+        other.write_bytes(self.raw())
+        with self.assertRaises(ValueError):
+            self.power_result()
+        other.unlink()
+        (self.root / "logs_1.sqlite").unlink()
+        with self.assertRaises(ValueError):
+            self.power_result()
+
+    def test_power_retrying_and_exhausted_events(self):
+        self.create_session()
+        self.event("task_complete")
+        for kind, fields, expected in [
+            ("stream_error", {}, "waiting"),
+            ("error", {"will_retry": True}, "waiting"),
+            (
+                "error",
+                {"willRetry": True, "codexErrorInfo": "responseTooManyFailedAttempts"},
+                "waiting",
+            ),
+            ("error", {"message": "502"}, "waiting"),
+            ("error", {"willRetry": False}, "unsuccessful"),
+            (
+                "error",
+                {"codex_error_info": {"response_too_many_failed_attempts": {}}},
+                "unsuccessful",
+            ),
+            (
+                "error",
+                {"codexErrorInfo": {"responseTooManyFailedAttempts": {}}},
+                "unsuccessful",
+            ),
+            ("task_started", {}, "waiting"),
+            ("turn_aborted", {}, "unsuccessful"),
+        ]:
+            with self.subTest(kind=kind, fields=fields):
+                self.event(kind, **fields)
+                self.path.write_bytes(self.raw())
+                self.assertEqual(self.power_result(), expected)
+
+    def test_new_pending_tool_after_older_end_blocks_shutdown(self):
+        self.create_session()
+        self.event("task_complete")
+        self.data.append(
+            dict(
+                type="response_item",
+                timestamp="2026-01-01T00:00:02Z",
+                payload=dict(type="function_call", name="exec_command", call_id="one"),
+            )
+        )
+        self.path.write_bytes(self.raw())
+        self.assertEqual(self.power_result(), "waiting")
+        self.assertTrue(self.current_row()["blocked"])
+
+    def test_checked_wait_metadata_never_ignores_parallel_tools(self):
+        self.create_session()
+        self.event("task_started")
+        self.event("exec_approval_request", call_id="a")
+        self.path.write_bytes(self.raw())
+        with sqlite3.connect(self.root / "logs_1.sqlite") as c:
+            c.execute(
+                "insert into logs values(1,?,1767225600,0,'pid:11:test','other','INFO','')",
+                (self.tid,),
+            )
+        c.close()
+        with (
+            patch.object(monitor, "stores", return_value={self.store: self.root}),
+            patch.object(monitor, "processes", return_value={11: 1}),
+        ):
+
+            def check():
+                return monitor.inspect_work()[1].blockers[self.store, self.tid]
+
+            self.assertTrue(check()["canExpire"])
+            self.event("exec_command_begin", call_id="b")
+            self.path.write_bytes(self.raw())
+            self.assertFalse(check()["canExpire"])
+            self.assertEqual(check()["tools"], 1)
+
+    def test_same_second_retry_order_and_late_failure_log(self):
+        self.create_session()
+        self.event("task_complete", error={"message": "retry limit"})
+        self.data[-1]["timestamp"] = "2026-01-01T00:00:00.500Z"
+        self.path.write_bytes(self.raw())
+        db = sqlite3.connect(self.root / "logs_1.sqlite")
+        self.addCleanup(db.close)
+
+        def log(i, ns, target, message):
+            db.execute(
+                "insert into logs values(?,?,1767225600,?,NULL,?,'WARN',?)",
+                (i, self.tid, ns, target, message),
+            )
+            db.commit()
+
+        with patch.object(monitor.time, "time", return_value=1767225601):
+            log(1, 200000000, "codex_core::responses_retry", "http_status_code=503")
+            log(2, 600000000, "codex_core::session::turn", "stream disconnected")
+            self.assertEqual(self.power_result(), "unsuccessful")
+            log(3, 700000000, "codex_core::responses_retry", "http_status_code=503")
+            self.assertEqual(self.power_result(), "waiting")
+            self.event("turn_aborted")
+            self.data[-1]["timestamp"] = "2026-01-01T00:00:00.900Z"
+            self.path.write_bytes(self.raw())
+            self.assertEqual(self.power_result(), "unsuccessful")
+
     def test_missing_pid_cannot_authorize_an_open_turn(self):
         self.create_session()
         self.event("task_complete")
@@ -232,6 +389,8 @@ class MonitorTests(unittest.TestCase):
         finally:
             db.close()
         self.assertTrue(self.current_row()["blocked"])
+        with patch.object(monitor.time, "time", return_value=1800000000):
+            self.assertEqual(self.power_result(), "waiting")
 
     def test_failure_invalidates_confirmation_after_old_completion(self):
         self.create_session()

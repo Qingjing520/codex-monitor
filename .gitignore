@@ -18,3 +18,12 @@
 !/test_usage.py
 !/build_windows.py
 !/requirements-build.txt
+!/tray.py
+!/test_tray.py
+!/tray-attention.ico
+!/tray-failed.ico
+!/tray-running.ico
+!/power.py
+!/test_power.py
+!/insights.py
+!/test_insights.py

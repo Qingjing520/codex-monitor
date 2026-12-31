@@ -141,7 +141,7 @@ def read_header(fp, tid):
     return source, created
 
 
-def file_origin(path, tid):
+def file_origin(path, tid, *, strict=False):
     """Read just the header of an approved path without waiting for a usage scan."""
     try:
         with path.open("rb") as fp:
@@ -153,6 +153,8 @@ def file_origin(path, tid):
                         return read_header(data, tid)[0]
             return read_header(fp, tid)[0]
     except (OSError, ValueError, RuntimeError, zstandard.ZstdError):
+        if strict:
+            raise
         return Origin()
 
 
@@ -186,6 +188,7 @@ class Series:
         self.last = self.at = self.created = None
         self.partial = False
         self.events = []
+        self.completions = []
 
     def observe(self, info, at):
         current = counters(info.get("total_token_usage"))
@@ -231,7 +234,9 @@ class Series:
         complete = True
         while line := fp.readline(MAX_RECORD):
             complete = line.endswith(b"\n")
-            candidate = b'"token_count"' in line[:512]
+            candidate = (
+                b'"token_count"' in line[:512] or b'"task_complete"' in line[:512]
+            )
             if len(line) == MAX_RECORD and not complete:
                 while line and not line.endswith(b"\n"):
                     line = fp.readline(MAX_RECORD)
@@ -246,6 +251,17 @@ class Series:
                 if not isinstance(rec, dict) or rec.get("type") != "event_msg":
                     continue
                 payload = rec.get("payload")
+                if isinstance(payload, dict) and payload.get("type") == "task_complete":
+                    at = timestamp(rec.get("timestamp"))
+                    if (
+                        complete
+                        and at is not None
+                        and not payload.get("error")
+                        and not (payload.get("will_retry") or payload.get("willRetry"))
+                        and (self.created is None or at >= self.created)
+                    ):
+                        self.completions.append(at)
+                    continue
                 if (
                     not isinstance(payload, dict)
                     or payload.get("type") != "token_count"

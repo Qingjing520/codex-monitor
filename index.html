@@ -178,8 +178,43 @@ button.danger:hover{background:var(--red-soft);border-color:var(--red-edge)}
 button:disabled,button:disabled:hover{cursor:not-allowed;color:var(--disabled);background:var(--page);border-color:var(--line)}
 .rowActions{display:flex;gap:6px;align-items:center}
 #rows td:last-child{width:1%;padding-left:8px}
-#confirmBox{margin:auto;max-height:92vh;width:min(455px,94vw);height:fit-content;border-radius:17px;padding:26px;box-shadow:var(--modal-shadow)}
-#confirmBox h2{margin:0 0 14px;font-size:20px}
+#confirmBox,#powerDialog{margin:auto;max-height:92vh;width:min(455px,94vw);height:fit-content;border-radius:17px;padding:26px;box-shadow:var(--modal-shadow)}
+#confirmBox h2,#powerDialog h2{margin:0 0 14px;font-size:20px}
+.overviewHead,.powerTools{flex-wrap:wrap}
+#powerStart{display:inline-flex;align-items:center;gap:7px;font-size:13px}
+#powerStart svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-width:1.8}
+#powerBanner{position:sticky;top:8px;z-index:5;margin-top:16px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;background:var(--amber-soft);color:var(--amber);border:1px solid currentColor}
+#powerBanner[data-counting=true]{background:var(--red-soft);color:var(--red)}
+#powerBanner div{flex:1;min-width:min(180px,100%)}
+#powerMessage{display:block;margin-top:4px;color:var(--secondary);line-height:1.6}
+#powerTitle{font-variant-numeric:tabular-nums}
+#powerDialog p{color:var(--secondary)}
+#powerInfo{line-height:1.7}
+#powerDialog .flex{justify-content:flex-end;flex-wrap:wrap;position:sticky;bottom:-26px;background:var(--surface);border-top:1px solid var(--line);padding:14px 0;margin:10px 0 -12px}
+#powerConfirm:not(:disabled){background:var(--destructive);color:white;border-color:transparent}
+#powerDialog #powerError{color:var(--red)}
+#powerDialog{width:min(560px,94vw)}
+#powerOptions{border:0;margin:10px 0 0;padding:0;min-width:0}
+#powerOptions label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:9px 0;flex-wrap:wrap}
+#powerOptions small,#powerOptions summary,#planCheck,#lastPlan small,#powerActivity{line-height:1.65}
+#powerOptions summary,#powerActivity summary,#lastPlan summary{cursor:pointer;font-weight:600}
+#powerOptions .guard{justify-content:flex-start}
+#powerOptions input[type=checkbox]{width:16px;height:16px;cursor:pointer;accent-color:var(--blue)}
+#powerOptions input[type=time]{width:124px}
+#powerOptions details{padding:9px 12px;background:var(--panel-soft);border-radius:9px}
+#planCheck{color:var(--amber);font-weight:600;margin-top:10px}
+#powerInfo{margin-bottom:10px}
+#powerActivity,#lastPlan{margin-top:12px;padding:12px 16px}
+.blockers{max-height:200px;overflow:auto;overflow-wrap:anywhere}
+.blockers article{padding:10px 0;border-top:1px solid var(--line)}
+.blockers small{display:block;line-height:1.65;margin-top:3px}
+.blockers .pill{margin-right:7px}
+#lastPlan .reportGrid{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin:12px 0}
+.reportGrid div{background:var(--panel-soft);padding:11px;border-radius:10px}
+.reportGrid b{display:block;margin-top:4px;font-size:17px}
+#healthPlot.month{overflow-x:auto}
+#healthPlot.month button{min-width:25px}
+@media(max-width:640px){.powerTools{display:contents}.overviewHead #time{order:2;flex-basis:100%}}
 #confirmBox p{line-height:1.65}
 #confirmBox section{padding:15px}
 #who{font-size:16px;font-weight:600}
@@ -203,6 +238,12 @@ button:disabled,button:disabled:hover{cursor:not-allowed;color:var(--disabled);b
 .drawerHead .between{flex-wrap:nowrap}
 .drawerHead h2{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin:0;line-height:1.6}
 #close{flex-shrink:0}
+#attentionBar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px;padding:10px 13px;border-radius:10px;background:var(--amber-soft);color:var(--amber)}
+#attentionBar.reviewed{background:var(--success-soft);color:var(--success)}
+#attentionNote{display:block;color:var(--secondary);margin-top:3px;line-height:1.55}
+#acknowledge{flex-shrink:0;font-size:13px}
+#acknowledge:not(.primary){color:var(--secondary)}
+.reviewMark{font-size:12px;margin-left:6px;color:var(--success)}
 .switcher{display:flex;gap:24px;margin-top:12px}
 .switcher button{border:0;border-bottom:3px solid transparent;border-radius:0;color:var(--muted);padding:9px 2px}
 .switcher button[aria-pressed=true]{border-color:var(--blue);color:var(--blue);font-weight:600}
@@ -340,6 +381,9 @@ table.usageTable{font-variant-numeric:tabular-nums}
 .usageTable .tokenTotal{font-weight:650;color:var(--accent-ink)}
 .usageCell{padding-block:6px;text-align:right}
 .tokenHeading{text-align:right}
+.sortHeading{font:inherit;color:inherit;background:transparent;border:0;padding:6px 0;margin:-6px 0;display:inline-flex;align-items:center;gap:5px}
+.sortHeading span{font-size:14px;line-height:1}
+th[aria-sort] .sortHeading,.sortHeading:hover{color:var(--accent-ink);font-weight:600}
 .tokenLink{border:none;background:transparent;padding:3px 0;font-variant-numeric:tabular-nums;text-align:right;font-weight:600}
 .tokenLink:hover{color:var(--blue);text-decoration:underline}
 .tokenLink small{font-size:12px;font-weight:400;margin-top:4px}
@@ -379,6 +423,50 @@ table.usageTable{font-variant-numeric:tabular-nums}
   #usageTotals>div:last-child{padding-bottom:0}
   #usageTotals b{font-size:16px;margin:0}
 }
+.pill.tool{background:var(--accent-soft);color:var(--accent-ink)}
+.pill.waiting{background:var(--purple-soft);color:var(--purple)}
+.pill.done{background:var(--inset);color:var(--secondary)}
+.pill.retry:before{background:#e9bc25}
+.pill.quiet:before{background:var(--chart-orange)}
+.overviewHead .trendModes button{font-size:15px;padding:9px 16px}
+.library{border-top:1px solid var(--line);padding:12px 18px;background:var(--panel-soft)}
+.library,.library .flex,.tools .flex,.healthHead{flex-wrap:wrap}
+.library input[type=checkbox],#rows input{width:15px;height:15px;cursor:pointer;accent-color:var(--blue)}
+.library label,.rowName{display:flex;align-items:center;gap:6px}
+#sessionSort{max-width:100%}
+.rowName em{min-width:0;flex:1}
+.rowName button{padding:0 2px;border:0;font-size:19px;background:none;color:var(--muted)}
+.rowName button[aria-pressed=true]{color:var(--amber)}
+#rows .project th{max-width:70vw;overflow:hidden;text-overflow:ellipsis;color:var(--accent-ink);font-weight:600}
+.tag{display:inline-block;border-left:4px solid;padding:1px 7px;border-radius:4px;background:var(--inset);margin-right:5px}
+#rows td{padding:11px 12px}
+#rows td:first-child{min-width:240px}
+.workspaceDialog{margin:auto;width:min(630px,94vw);height:fit-content;max-height:90vh;border-radius:16px;box-shadow:var(--modal-shadow)}
+.workspaceDialog h2{margin:0}
+.workspaceDialog form{margin:18px 0}
+.workspaceDialog form input[type=search],#labelText{flex:1;width:100%}
+#labelColor{width:48px;height:36px;padding:3px;cursor:pointer}
+#results{max-height:55vh;overflow:auto}
+#results button{display:block;width:100%;text-align:left;line-height:1.65;overflow-wrap:anywhere;margin-top:10px}
+#results small,#results span,#actionNote{display:block;margin-top:5px;overflow-wrap:anywhere}
+#results mark{background:var(--highlight);color:var(--highlight-text)}
+#batchNames{max-height:40vh;overflow:auto;white-space:pre-line;line-height:1.9}
+#network .panel{margin:16px 0}
+#network .scroll{margin-top:15px}
+#network tr{cursor:default}
+#network td:first-child{overflow:hidden;text-overflow:ellipsis}
+#healthRows tr{cursor:pointer}
+#healthRows tr.selected{background:var(--hover)}
+#healthPlot{height:174px;display:flex;gap:5px;align-items:stretch;margin-top:24px}
+#healthPlot button{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:5px;flex:1;min-width:0;padding:0;background:none;border:0;font-size:12px}
+#healthPlot button i{width:85%;max-width:68px;background:var(--chart-blue);border-radius:4px 4px 0 0;min-height:2px}
+#healthPlot button:hover i,#healthPlot button:focus i{background:var(--chart-orange)}
+#healthPlot small{min-height:16px;font-size:11px}
+.healthNote{line-height:1.75;margin:14px 0 0}
+.incident{padding:13px 0;border-top:1px solid var(--line);line-height:1.7}
+.incident small{display:block}
+#timeline{max-height:420px;overflow:auto}
+@media(max-width:650px){#healthPlot{gap:2px}#healthPlot button{font-size:10px}#healthPlot small{font-size:10px}.library{padding:10px}}
 </style>
 <header><nav><div class="flex"><img src="/codex-monitor.png" width="32" height="32" alt=""><strong>Codex Monitor</strong><small>本地管理</small></div><div id="controls" class="flex" hidden><span id="sync">正在连接</span><button id="notice">开启通知</button><button id="pause">暂停刷新</button><button id="refresh">↻ 刷新</button></div>
 <div id="themePicker">
@@ -418,11 +506,37 @@ table.usageTable{font-variant-numeric:tabular-nums}
 <div id="locked" class="panel" role="status">
 <h1 id="lockTitle">正在验证本机访问权限…</h1>
 <div id="lockInfo" hidden>
-<p>请双击 <b>CodexMonitor.exe</b> 或桌面上的 Codex Monitor 快捷方式。启动器会打开已授权的新标签页。</p>
+<p>单击系统托盘的像素猫，或双击 <b>CodexMonitor.exe</b> 或桌面快捷方式，即可打开已授权的新标签页。</p>
 <small>源码版也可以在安装目录运行 <b>.\start.ps1</b>。</small>
 <small>出于隐私保护，直接输入网址无法查看会话。请勿分享启动链接。</small>
 </div></div>
-<main hidden><div class="between"><h1>会话概览</h1><div class="muted" id="time"></div></div><p id="warn" hidden></p>
+<main hidden><div class="between overviewHead"><div class="trendModes" role="group" aria-label="监控页面">
+<button id="dashboardTab" aria-controls="dashboard" aria-pressed="true">会话概览</button>
+<button id="networkTab" aria-controls="network" aria-pressed="false">网络健康</button></div>
+<div class="flex powerTools"><div class="muted" id="time"></div>
+<button id="powerStart" disabled aria-haspopup="dialog" title="所有会话结束后关闭本机，启用前需确认">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v10M6.5 5.6a9 9 0 1 0 11 0"/></svg>自动关机</button>
+</div></div>
+<section id="powerBanner" class="between" hidden aria-label="自动关机状态">
+<div><b id="powerTitle"></b><small id="powerMessage" role="status"></small></div>
+<button id="powerCancel">取消自动关机</button></section>
+<details class="panel" id="powerActivity" hidden><summary id="powerSummary">关机计划详情</summary>
+<p class="muted" id="planDescription"></p><div class="blockers" id="liveBlockers"></div></details>
+<details class="panel" id="lastPlan" hidden><summary>上次自动关机报告</summary><div id="reportBody"></div></details>
+<p id="warn" hidden></p>
+<section id="network" hidden aria-label="网络健康">
+<div class="panel"><div class="between healthHead"><h2>服务商对比</h2><small>近 24 小时 · 主会话，含归档</small></div>
+<div class="scroll"><table><thead><tr><th>服务商</th><th>当前观察</th><th>重试</th><th>502</th><th>503</th><th>超时</th><th>合并异常 ↓</th><th>平均观测时长</th><th>最长观测时长</th></tr></thead><tbody id="healthRows"></tbody></table></div>
+<p class="muted healthNote">仅统计可关联到会话的本地网络日志，错误数含重试和最终错误。同一服务商相邻异常相隔不超过 120 秒时合并，检测到恢复后重新计数。观测时长取首末两条异常的时间差，单点记录显示为「—」。</p></div>
+<div class="panel"><div class="between healthHead"><h2>异常记录趋势</h2><div class="flex">
+<select id="provider" aria-label="筛选服务商"></select><select id="healthPeriod" aria-label="网络趋势时间"><option value="hour">近 24 个整点</option><option value="day">近 7 个自然日</option><option value="month">近 30 个自然日</option></select></div></div>
+<div id="healthPlot" aria-label="异常记录数"></div>
+<p id="healthTip" class="muted" role="status"></p><p id="peak"></p>
+<small>按本机时间统计，包含当前时段。历史最多保留 30 天，空白时段表示没有观测记录。异常集中时段未按请求量校正。</small></div>
+<div class="panel"><div class="between healthHead"><h2>网络异常时间线</h2><small id="incidentCount"></small></div>
+<p class="muted">受影响会话后续均出现正常结束标记，才标记为已恢复。仅反映本机使用情况。</p><div id="timeline"></div></div>
+</section>
+<div id="dashboard">
 <div class="stats" id="stats"></div>
 <section class="panel" id="usageSummary" aria-labelledby="usageTitle">
   <div class="usageStrip">
@@ -457,12 +571,60 @@ table.usageTable{font-variant-numeric:tabular-nums}
   <div id="chartTip" role="tooltip" hidden></div>
 </section>
 <div class="panel"><div class="between"><h2>系统资源</h2><small id="procs"></small></div><div id="resources"></div></div></div>
-<div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="会话来源"><option value="">全部</option></select><input id="search" placeholder="搜索会话、项目或模型" aria-label="搜索会话、项目或模型"></div></div>
-<div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>来源</th><th>模型 / 服务</th><th class="tokenHeading">Token 总计</th><th>重试 · 24h</th><th>最近活动</th><th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
+<div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="会话来源"><option value="">全部</option></select><input id="search" placeholder="会话、项目、标签或模型" aria-label="搜索会话、项目、标签或模型"><button id="openSearch" class="plain">全文搜索</button></div></div>
+<div class="between library"><div class="flex"><select id="projects" aria-label="项目目录"></select>
+<select id="sessionSort" aria-label="会话排序">
+<option value="activity-desc">最近活动 · 从新到旧</option>
+<option value="activity-asc">最近活动 · 从旧到新</option>
+<option value="tokens-desc">Token 总计 · 从多到少</option>
+<option value="tokens-asc">Token 总计 · 从少到多</option>
+</select>
+<label><input type="checkbox" id="groupProjects">按项目分组</label><label id="pinOrder" hidden title="分组时只调整项目内的会话顺序"><input type="checkbox" id="pinsFirst" autocomplete="off">置顶优先</label></div>
+<div class="flex"><label><input type="checkbox" id="selectPage">本页可操作项</label><button id="batch" class="plain" disabled>批量归档</button><button id="clearSelection" class="plain" hidden>清空选择</button></div></div>
+<div class="scroll"><table><thead><tr><th>会话 / 项目</th><th>状态</th><th>来源</th><th>模型 / 服务</th>
+<th scope="col" class="tokenHeading"><button class="sortHeading" data-sort="tokens">Token 总计<span aria-hidden="true">↕</span></button></th>
+<th>重试 · 24h</th>
+<th scope="col"><button class="sortHeading" data-sort="activity">最近活动<span aria-hidden="true">↓</span></button></th>
+<th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
 <details class="panel" style="margin-top:16px"><summary style="font-weight:600;cursor:pointer" id="collab"></summary><p class="muted">来自 Collaboration/active 的文件认领记录。意外中断后记录可能仍保留。</p><div id="claims"></div></details>
+</div>
 <footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 会话列表不含子代理 · 时间为本地时间 · <a href="/LICENSES.txt" target="_blank" rel="noopener">许可声明</a></span><button id="stop">停止监控服务</button></footer></main>
+<dialog id="searchBox" class="workspaceDialog" aria-labelledby="searchTitle">
+<div class="between"><h2 id="searchTitle">跨会话全文搜索</h2><button id="closeSearch">关闭</button></div>
+<form class="flex" id="searchForm"><input id="allText" type="search" maxlength="120" placeholder="在全部主会话中检索消息，含归档" autocomplete="off" required autofocus aria-label="全文关键词"><button id="searchGo">搜索</button></form>
+<small id="searchStatus" role="status"></small><div id="results"></div></dialog>
+<dialog id="labelBox" class="workspaceDialog" aria-label="编辑标签"><h2>会话标签</h2><p>收藏、置顶和标签保存在当前浏览器。可在列表搜索标签名称。</p>
+<div id="labelList"></div><form id="labelForm" class="flex"><input id="labelText" required maxlength="24" autocomplete="off" placeholder="标签名称" aria-label="标签名称"><input id="labelColor" type="color" value="#4775ed" aria-label="标签颜色"><button>添加或改色</button></form>
+<div class="between"><small id="labelInfo">点击标签可移除</small><button id="closeLabels">完成</button></div></dialog>
+<dialog id="batchBox" class="workspaceDialog" aria-labelledby="batchTitle"><h2 id="batchTitle"></h2>
+<section id="batchNames"></section><p id="batchStatus" role="status"></p>
+<div class="between"><button id="batchBack" autofocus>取消</button><button id="batchGo">确认</button></div></dialog>
+<dialog id="powerDialog" aria-labelledby="powerHeading" aria-describedby="powerInfo powerHint">
+<h2 id="powerHeading">确认启用自动关机？</h2>
+<p>任务停止后开始倒计时。当前已空闲时，确认后会直接开始倒计时。</p>
+<fieldset id="powerOptions">
+<label>关机倒计时<select id="grace"><option value="30">30 秒</option><option value="60" selected>60 秒</option><option value="120">2 分钟</option><option value="300">5 分钟</option></select></label>
+<details id="powerAdvanced"><summary>本次无人值守选项</summary>
+<label class="guard"><input type="checkbox" id="guardScripts">等待独立脚本进程退出</label>
+<small>检测 Python、Rscript、Julia 和 MATLAB 的常见进程名。空闲解释器也会阻止关机。</small>
+<label>等待用户超时<select id="waitMinutes"><option value="0">始终等待</option><option value="15">15 分钟</option><option value="30">30 分钟</option><option value="60">1 小时</option><option value="120">2 小时</option></select></label>
+<label>等待用户最晚至（可选）<input type="time" id="waitUntil"></label>
+<small>仅跳过持续等待回复或审批的请求。计时从启用后监测到请求开始，指定时间只适用于当时已在等待的请求。两者任一满足即可。关机可能丢失待回复任务，执行中、重试或状态不明时仍会等待。</small>
+</details></fieldset>
+<div id="planCheck"></div>
+<section id="powerInfo" role="status"></section>
+<div id="preparedBlockers" class="blockers"></div>
+<p id="powerHint">请先保存其他工作。Monitor 只检查本机已配置的 Codex 记录和本次选中的进程保护范围。其他程序与远程任务可能无法识别。</p>
+<p>仅本次有效。关闭网页后仍会执行，可在面板或托盘取消。退出 Monitor 也会取消。</p>
+<p id="powerError" role="alert" hidden></p>
+<div class="flex"><button id="powerBack" autofocus>取消</button><button id="powerConfirm" disabled>确认启用</button></div>
+</dialog>
 <dialog id="drawer" aria-labelledby="drawerName">
 <div class="drawerHead"><div class="between"><h2 id="drawerName">查看会话</h2><button id="close">关闭 ×</button></div>
+<div id="attentionBar" hidden>
+  <div role="status"><b id="attentionState"></b><small id="attentionNote"></small></div>
+  <button id="acknowledge" aria-describedby="attentionNote">已确认</button>
+</div>
 <div class="switcher"><button id="showChat" aria-pressed="true">对话记录</button><button id="showInfo" aria-pressed="false">会话详情</button></div></div>
 <div id="chat">
 <div class="historyTools"><input id="findText" type="search" maxlength="120" placeholder="搜索此对话" autocomplete="off" aria-label="搜索此对话">

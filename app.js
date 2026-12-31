@@ -94,15 +94,19 @@ function initTheme(){
 initTheme()
 
 document.addEventListener('DOMContentLoaded',function initMonitor(){
-const states={archived:'已归档',busy:'执行中',recent:'近期活动',quiet:'长时间无更新',done:'本轮完成',retry:'重试中',failed:'请求异常',offline:'未确认在线',stop:'已中断'}
-const tags={task_started:'任务开始',task_complete:'本轮完成',user_message:'收到输入',turn_aborted:'任务中断',error:'错误事件'}
+const states={archived:'已归档',busy:'执行中',tool:'工具运行中',waiting:'等待用户',recent:'近期活动',quiet:'长时间无更新',done:'已完成',retry:'自动重试',failed:'请求失败',offline:'未确认在线',stop:'已中断'}
+const tags={task_started:'任务开始',task_complete:'本轮完成',task_failed:'本轮失败',user_message:'收到输入',turn_aborted:'任务中断',error:'错误事件',retrying:'自动重试'}
 const fmt=t=>new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}),stamp=t=>new Date(t*1000).toLocaleString('zh-CN',{hour12:false})
-const active=r=>['busy','recent','retry','quiet'].includes(r.status),alerting=r=>['quiet','retry','failed'].includes(r.status)
-const tabs={'全部':r=>!r.archived,'进行中':active,'需关注':alerting,'有重试':r=>!r.archived&&r.retry.length,'已结束':r=>['done','stop'].includes(r.status),'已归档':r=>r.archived}
+const active=r=>['busy','recent','retry','quiet','waiting','tool'].includes(r.status)
+const needsAttention=r=>!r.archived&&['quiet','retry','failed','waiting'].includes(r.status)
+const acknowledged=r=>needsAttention(r)&&meta(r).ack===attentionMarker(r)
+const alerting=r=>needsAttention(r)&&!acknowledged(r)
+const tabs={'全部':r=>!r.archived,'进行中':active,'需关注':alerting,'有重试':r=>!r.archived&&r.retry.length,'已结束':r=>['done','stop'].includes(r.status),'收藏':r=>!r.archived&&meta(r).star,'已归档':r=>r.archived}
 let d,tab='全部',page=0,chosen='',paused=false,loading=false,timer,stopped=false
 let notify=readPreference('notify')==='on'&&window.Notification?.permission==='granted'
+let desktop=null,changingNotice=false
 function toast(s){$('toast').textContent=s;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,4500)}
-const pill=r=>'<span class="pill '+r.status+'">'+states[r.status]+'</span>'
+const pill=r=>'<span class="pill '+r.status+'">'+states[r.status]+'</span>'+(acknowledged(r)?'<span class="reviewMark">已确认</span>':'')
 const age=t=>{let n=Math.max(0,d.now-t);return n<60?n+' 秒前':n<3600?Math.floor(n/60)+' 分钟前':n<86400?Math.floor(n/3600)+' 小时前':Math.floor(n/86400)+' 天前'}
 const key=r=>r.root+'/'+r.id
 const icons=['M4 5h16v12H4z M8 21h8 M12 17v4','M3 12h4l3-8 4 16 3-8h4','M12 3L2 21h20z M12 10v4 M12 17v.3','M4 9a8 8 0 1 1 1 9 M4 3v6h6']
@@ -240,6 +244,8 @@ async function loadUsage(){
   }finally{usageRequest=null}
   usageOverview()
   if(showTokens)drawChart()
+  // Usage can arrive after the status refresh and change which rows belong on this page.
+  if(d&&sortByTokens())return render()
   for(const tr of $('rows').querySelectorAll('[data-key]')){
     const cell=tr.querySelector('.usageCell')
     const html=usageCell(tr.dataset.key)
@@ -433,33 +439,447 @@ function overview(){
  $('claims').innerHTML=d.claims.map(c=>'<p class="between"><span style="overflow-wrap:anywhere">'+esc(c.owner)+' · '+esc(c.task)+'</span><small>'+esc(c.project)+' · '+c.count+' 个路径 · '+esc(c.start)+'</small></p>').join('')
 
  const all=d.rows.filter(r=>!r.archived),tries=all.flatMap(r=>r.retry)
- $('stats').innerHTML=[['主会话',all.length,'未归档 · 全部项目','blue'],['进行中',all.filter(active).length,'含重试和长时间无更新','green'],['需关注',all.filter(alerting).length,'异常、重试或无更新','orange'],['自动重试',tries.length,'过去 24 小时 · 次','purple']].map(([label,n,sub,tone],i)=>'<button class="card" data-tab="'+Object.keys(tabs)[i]+'" data-tone="'+tone+'"><span>'+label+'</span><i><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[i]+'"/></svg></i><b>'+n+'</b><small>'+sub+'</small></button>').join('')
+ $('stats').innerHTML=[['主会话',all.length,'未归档 · 全部项目','blue'],['进行中',all.filter(active).length,'含重试和长时间无更新','green'],['需关注',all.filter(alerting).length,'等待、异常或无更新','orange'],['自动重试',tries.length,'过去 24 小时 · 次','purple']].map(([label,n,sub,tone],i)=>'<button class="card" data-tab="'+Object.keys(tabs)[i]+'" data-tone="'+tone+'"><span>'+label+'</span><i><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[i]+'"/></svg></i><b>'+n+'</b><small>'+sub+'</small></button>').join('')
  if(!showTokens)drawChart()
  $('procs').textContent=d.processes+' 个 Codex 进程'
  const g=d.gpu
  $('resources').innerHTML=[['CPU',d.cpu],['内存',d.ram],['GPU 0',g?.[0]],['显存',g?g[1]/g[2]*100:null,g?(g[1]/1024).toFixed(1)+' / '+(g[2]/1024).toFixed(1)+' GB':null]].map(([label,n,txt],i)=>'<div class="meter"><div class="between"><small>'+label+'</small><b>'+(txt??(n==null?'不可用':Math.round(n)+'%'))+'</b></div><div class="track"><div style="width:'+(n||0)+'%;background:'+(n>90?'var(--chart-orange)':['var(--chart-blue)','var(--meter-blue)','var(--meter-green)','var(--meter-mint)'][i])+'"></div></div></div>').join('')
 }
+function duration(seconds){
+ if(seconds==null)return '—'
+ if(seconds>0&&seconds<1)return '不足 1 秒'
+ seconds=Math.floor(seconds)
+ const h=Math.floor(seconds/3600),m=Math.floor(seconds/60)%60,s=seconds%60
+ return h?h+' 小时 '+m+' 分':m?m+' 分 '+s+' 秒':s+' 秒'
+}
+function switchPage(network){
+ $('network').hidden=!network
+ $('dashboard').hidden=network
+ $('dashboardTab').setAttribute('aria-pressed',String(!network))
+ $('networkTab').setAttribute('aria-pressed',String(network))
+ if(network)drawHealth()
+ else if(d)drawChart()
+}
+$('dashboardTab').onclick=()=>switchPage(false)
+$('networkTab').onclick=()=>switchPage(true)
+$('provider').onchange=$('healthPeriod').onchange=drawHealth
+function options(select,items){
+ if(select.options.length===items.length&&items.every(([v,t],i)=>select.options[i].value===v&&select.options[i].text===t))return
+ const old=select.value
+ select.replaceChildren(...items.map(([v,t])=>new Option(t,v)))
+ if(items.some(([v])=>v===old))select.value=old
+}
+function drawHealth(){
+ if(!d||$('network').hidden)return
+ const data=[...(d.network||[])].sort((a,b)=>b.incidents-a.incidents||b.retries-a.retries),select=$('provider')
+ options(select,data.map(p=>[p.provider,p.provider]))
+ const p=data.find(v=>v.provider===select.value)
+ $('healthRows').innerHTML=data.map(v=>{
+  const tone=({'已恢复':'busy','近期完成':'busy','波动':'retry','恢复未确认':'quiet'})[v.state]||''
+  return '<tr data-provider="'+esc(v.provider)+'" class="'+(v===p?'selected':'')+'"><td><button class="plain">'+esc(v.provider)+'</button></td><td><span class="pill '+tone+'">'+esc(v.state)+'</span></td>'+
+   [v.retries,v.codes['502'],v.codes['503'],v.codes['超时'],v.incidents,duration(v.average),v.longest?duration(v.longest):'—'].map(n=>'<td>'+n+'</td>').join('')+'</tr>'
+ }).join('')||'<tr><td colspan="9">暂无可关联的服务商记录</td></tr>'
+ const plot=$('healthPlot')
+ plot.replaceChildren()
+ for(const id of ['timeline','peak','healthTip','incidentCount'])$(id).replaceChildren()
+ if(!p)return
+ const range=$('healthPeriod').value,daily=range!=='hour',n=range==='month'?30:daily?7:24
+ plot.classList.toggle('month',n===30)
+ const fields=Array.from({length:n},(_,i)=>{
+   const dt=new Date(d.now*1000)
+   if(daily){dt.setHours(0,0,0,0);dt.setDate(dt.getDate()+i+1-n)}
+   else{dt.setMinutes(0,0,0);dt.setTime(dt.getTime()+(i+1-n)*3600000)}
+   const label=(dt.getMonth()+1)+'/'+dt.getDate(),hour=String(dt.getHours()).padStart(2,'0')
+   return {start:dt.getTime()/1000,label:daily?label:hour,title:label+(daily?'':' '+hour+':00'),count:0}
+ })
+ for(const [bin,count] of Object.entries(p.bins)){
+   const field=fields.findLast(f=>f.start<=Number(bin))
+   if(field)field.count+=count
+ }
+ const max=Math.max(1,...fields.map(f=>f.count))
+ fields.forEach((f,i)=>{
+  const b=document.createElement('button')
+  b.title=f.title+' · '+f.count+' 条异常记录'
+  b.setAttribute('aria-label',b.title)
+  b.onmouseenter=b.onfocus=()=>{$('healthTip').textContent=b.title}
+  b.innerHTML=(f.count||'')+'<i style="height:'+Math.max(1,72*f.count/max)+'%;opacity:'+(f.count?1:0.25)+'"></i><small>'+(n===7||i%3===0?f.label:'')+'</small>'
+  plot.append(b)
+ })
+ $('healthTip').textContent=p.provider+' · 此范围共 '+fields.reduce((s,f)=>s+f.count,0)+' 条异常记录'
+ const peak=Math.max(0,...Object.values(p.hours))
+ $('peak').textContent=peak===1?'近 7 天各时段最多观测到 1 次异常，暂未发现集中时段。':peak?'近 7 天异常最集中的时段为 '+Object.keys(p.hours).filter(k=>p.hours[k]===peak).map(k=>k+':00–'+k+':59').join('、')+'（每个时段开始的异常共 '+peak+' 次）':'近 7 天未观测到异常'
+ $('incidentCount').textContent='近 '+(p.days||7)+' 天 · '+p.total+' 次'+(p.total>100?'，显示最近 100 次':'')
+ $('timeline').innerHTML=p.episodes.map(e=>{
+  const t=e.recovered,span=e.last>e.start?duration(e.last-e.start):'单点记录'
+  return '<div class="incident"><div class="between"><b>'+stamp(e.start)+'</b><span>'+(e.recovered?'已恢复 · '+stamp(t):'未确认恢复')+'</span></div><small>'+
+    Object.entries(e.codes).map(([k,v])=>esc(k)+' × '+v).join('　')+'　·　重试 '+e.retries+' 次　·　'+span+'　·　最后异常 '+stamp(e.last)+'</small></div>'
+ }).join('')||'<p class="muted">暂无异常记录</p>'
+}
+$('healthRows').onclick=e=>{
+ const row=e.target.closest('[data-provider]')
+ if(row){$('provider').value=row.dataset.provider;drawHealth()}
+}
+
+// Persist only user-created metadata in this browser. No message index.
+const libraryKey='codex-monitor-library-v1'
+function readLibrary(){
+ try{return new Map(JSON.parse(readPreference(libraryKey)||'[]'))}catch{return new Map()}
+}
+let library=readLibrary()
+const meta=r=>library.get(key(r))||{}
+function attentionMarker(r){
+ // One continuous series of retries stays acknowledged across attempts.
+ // File revisions and poll times do not identify a new incident.
+ let at=r.activity||r.events[0]?.[0]||r.last
+ if(r.status==='waiting'&&r.pendingSince)at=r.pendingSince
+ if(r.status==='retry'&&r.retry.length){
+  let i=r.retry.length-1
+  while(i>0&&r.retry[i][0]-r.retry[i-1][0]<=180&&r.retry[i-1][0]>=(r.started||0))i--
+  at=r.retry[i][0]
+ }
+ return [r.status,r.started||0,at].join('/')
+}
+const labels=r=>Array.isArray(meta(r).labels)?meta(r).labels.filter(v=>typeof v?.name==='string'&&/^#[a-f0-9]{6}$/i.test(v.color)):[]
+function saveMeta(r,patch){
+ const next=readLibrary()
+ const info={...next.get(key(r)),...patch}
+ if(!info.star&&!info.pin&&!info.labels?.length&&!info.ack)next.delete(key(r))
+ else next.set(key(r),info)
+ try{localStorage.setItem(libraryKey,JSON.stringify([...next]))}
+ catch{return false}
+ library=next
+ if('ack' in patch)overview()
+ render()
+ return true
+}
+window.addEventListener('storage',e=>{
+ if(e.key!==libraryKey&&e.key!==null)return
+ library=readLibrary()
+ if(d){overview();render()}
+})
+function tagHTML(l){return '<span class="tag" style="border-color:'+l.color+'">'+esc(l.name)+'</span>'}
+function editLabels(r){
+ function update(list){
+  if(!saveMeta(r,{labels:list})){$('labelInfo').textContent='浏览器无法保存标签';return}
+  show()
+ }
+ function show(){
+  $('labelList').replaceChildren(...labels(r).map((l,i)=>{
+   const b=document.createElement('button')
+   b.className='plain';b.innerHTML=tagHTML(l)+' ×'
+   b.onclick=()=>update(labels(r).filter((_,k)=>k!==i))
+   return b
+  }))
+ }
+ show()
+ $('labelText').value=''
+ $('labelInfo').textContent='点击标签可移除'
+ $('labelForm').onsubmit=e=>{
+  e.preventDefault()
+  const name=$('labelText').value.trim(),color=$('labelColor').value
+  if(!name)return
+  update([...labels(r).filter(l=>l.name!==name),{name,color}])
+  $('labelText').value=''
+ }
+ $('labelBox').showModal()
+}
+$('closeLabels').onclick=()=>$('labelBox').close()
+$('labelBox').onclose=()=>{if($('labelBox').open)return;$('labelForm').onsubmit=null;$('labelText').value='';$('labelList').replaceChildren()}
+const project=r=>r.cwd||'未记录目录'
+const sessionSort=$('sessionSort'),sortPreference='codex-monitor-session-sort'
+const sortByTokens=()=>sessionSort.value.startsWith('tokens-')
+const savedSort=readPreference(sortPreference)
+if([...sessionSort.options].some(o=>o.value===savedSort))sessionSort.value=savedSort
+function syncSortHeadings(){
+ for(const button of document.querySelectorAll('.sortHeading')){
+  const field=button.dataset.sort
+  const active=sessionSort.value.startsWith(field+'-')
+  const ascending=sessionSort.value.endsWith('-asc')
+  if(active)button.parentElement.setAttribute('aria-sort',ascending?'ascending':'descending')
+  else button.parentElement.removeAttribute('aria-sort')
+  button.querySelector('span').textContent=active?(ascending?'↑':'↓'):'↕'
+  const next=field+'-'+(active&&!ascending?'asc':'desc')
+  button.title='切换到'+sessionSort.querySelector('[value="'+next+'"]').textContent
+  button.onclick=()=>{sessionSort.value=next;sessionSort.onchange()}
+ }
+}
+sessionSort.onchange=()=>{
+ savePreference(sortPreference,sessionSort.value)
+ syncSortHeadings()
+ page=0
+ render()
+}
+syncSortHeadings()
+function orderedSessions(rows,group,pinsFirst){
+ const tokens=sortByTokens(),direction=sessionSort.value.endsWith('-asc')?1:-1
+ const value=r=>tokens?usageData?.rows[key(r)]?.total?.total:r.activity
+ // Zero is a valid total. Missing measurements sort last in both directions.
+ function compare(a,b){
+  if(a==null||b==null)return Number(a==null)-Number(b==null)
+  return direction*(a-b)
+ }
+ const orderWithin=list=>list.sort((a,b)=>{
+  const pinned=pinsFirst?Number(!!meta(b).pin)-Number(!!meta(a).pin):0
+  return pinned||compare(value(a),value(b))||key(a).localeCompare(key(b))
+ })
+ if(!group)return orderWithin(rows)
+ // Rank each filtered project by the same maximum in either direction.
+ // Pins only affect order within a project, never its ranking.
+ const groups=new Map()
+ for(const row of rows){
+  const name=project(row)
+  if(!groups.has(name))groups.set(name,{name,peak:null,rows:[]})
+  const entry=groups.get(name),n=value(row)
+  if(n!=null&&(entry.peak==null||n>entry.peak))entry.peak=n
+  entry.rows.push(row)
+ }
+ return [...groups.values()].sort((a,b)=>compare(a.peak,b.peak)||a.name.localeCompare(b.name))
+  .flatMap(entry=>orderWithin(entry.rows))
+}
+const picked=new Map()
+let visible=[]
+const batchAction=()=>tab==='已归档'?'unarchive':'archive'
+function selection(){
+ const action=batchAction()
+ const eligible=visible.filter(r=>!blockedReason(r,action))
+ const selected=eligible.filter(r=>picked.has(key(r))).length
+ $('selectPage').disabled=!eligible.length
+ $('selectPage').checked=!!selected&&selected===eligible.length
+ $('selectPage').indeterminate=!!selected&&selected!==eligible.length
+ $('batch').disabled=!picked.size
+ $('batch').textContent='批量'+verbs[action]+(picked.size?'（'+picked.size+'）':'')
+ $('clearSelection').hidden=!picked.size
+}
+$('selectPage').onchange=()=>{
+ for(const r of visible)if(!blockedReason(r,batchAction())){
+  if($('selectPage').checked)picked.set(key(r),r.version)
+  else picked.delete(key(r))
+ }
+ render()
+}
+$('clearSelection').onclick=()=>{picked.clear();render()}
+$('projects').onchange=$('groupProjects').onchange=()=>{page=0;picked.clear();render()}
+$('pinsFirst').onchange=()=>{page=0;render()}
 function render(){
  if(!d)return
- const q=$('search').value.trim().toLowerCase(),src=$('source').value
- const rows=d.rows.filter(r=>(!src||r.client===src)&&[r.name,r.cwd,r.model,r.provider,r.id,r.pid].join(' ').toLowerCase().includes(q))
+ options($('projects'),[['','全部项目'],...[...new Set(d.rows.map(project))].sort().map(p=>[p,p])])
+ const q=$('search').value.trim().toLowerCase(),src=$('source').value,folder=$('projects').value,group=$('groupProjects').checked
+ const rows=d.rows.filter(r=>(!src||r.client===src)&&(!folder||project(r)===folder)&&[r.name,r.cwd,r.model,r.provider,r.id,r.pid,...labels(r).map(l=>l.name)].join(' ').toLowerCase().includes(q))
  $('filters').innerHTML=Object.entries(tabs).map(([t,f])=>'<button data-tab="'+t+'" class="'+(t==tab?'on':'')+'">'+t+' '+rows.filter(f).length+'</button>').join('')
- const list=rows.filter(tabs[tab]).sort((a,b)=>tab==='已归档'?(b.archivedAt||b.last)-(a.archivedAt||a.last):Number(active(b))-Number(active(a))||b.last-a.last)
+ const filtered=rows.filter(tabs[tab])
+ const hasPins=filtered.some(r=>meta(r).pin)
+ $('pinOrder').hidden=!hasPins
+ const pinsFirst=hasPins&&$('pinsFirst').checked
+ const list=orderedSessions(filtered,group,pinsFirst)
+ const action=batchAction()
+ const allowed=new Map(list.filter(r=>!blockedReason(r,action)).map(r=>[key(r),r.version]))
+ for(const [k,v] of picked)if(!allowed.has(k)||allowed.get(k)!==v)picked.delete(k)
  let pages=Math.max(1,Math.ceil(list.length/10));page=Math.min(page,pages-1)
- $('rows').innerHTML=list.slice(page*10,page*10+10).map(r=>'<tr data-key="'+esc(key(r))+'"><td><em>'+esc(r.name)+'</em><small title="'+esc(r.cwd)+'">'+esc(r.cwd.split(/[\\/]/).filter(Boolean).pop()||'—')+'</small></td><td>'+pill(r)+'</td><td>'+esc(r.client)+'<small>'+(r.pid?'PID '+r.pid:'—')+'</small></td><td>'+esc(r.model)+'<small>'+esc(r.provider)+' · '+esc(r.effort)+'</small></td><td class="usageCell">'+usageCell(key(r))+'</td><td class="num '+(r.retry.length?'warm':'')+'">'+r.retry.length+'</td><td title="'+stamp(r.last)+'">'+age(r.last)+'</td><td><div class="rowActions"><button class="plain">查看</button>'+actions(r)+'</div></td></tr>').join('')
- $('count').textContent='共 '+list.length+' 个会话 · '+(tab==='已归档'?'按归档时间排序':'未归档，进行中的会话优先')
+ visible=list.slice(page*10,page*10+10)
+ $('rows').innerHTML=visible.map((r,i)=>{
+  const title=group&&(!i||project(visible[i-1])!==project(r))?'<tr class="project"><th colspan="8" scope="rowgroup">'+esc(project(r))+'</th></tr>':''
+  const check='<input type="checkbox" aria-label="选择 '+esc(r.name)+'" data-pick '+(picked.has(key(r))?'checked ':'')+(allowed.has(key(r))?'':'disabled title="'+esc(blockedReason(r,action))+'"')+'>'
+  const star='<button data-star aria-label="收藏" aria-pressed="'+!!meta(r).star+'">'+(meta(r).star?'★':'☆')+'</button>'
+  return title+'<tr data-key="'+esc(key(r))+'"><td><div class="rowName">'+check+star+'<em title="'+esc(r.name)+'">'+(meta(r).pin?'↑ ':'')+esc(r.name)+'</em></div><small title="'+esc(r.cwd)+'">'+labels(r).map(tagHTML).join('')+esc(r.cwd.split(/[\\/]/).filter(Boolean).pop()||'—')+'</small></td>'+
+   '<td title="'+esc(r.evidence)+'">'+pill(r)+'<small>'+duration(r.elapsed)+'</small></td><td>'+esc(r.client)+'<small>'+(r.pid?'PID '+r.pid:'—')+'</small></td><td>'+esc(r.model)+'<small>'+esc(r.provider)+' · '+esc(r.effort)+'</small></td><td class="usageCell">'+usageCell(key(r))+'</td><td class="num '+(r.retry.length?'warm':'')+'">'+r.retry.length+'</td><td title="'+(r.activity?stamp(r.activity):'未记录')+'">'+(r.activity?age(r.activity):'—')+'</td><td><div class="rowActions"><button class="plain">查看</button>'+actions(r)+'</div></td></tr>'
+ }).join('')
+ selection()
+ const groupNote=group?(sortByTokens()?'项目按单会话最高用量排序':'项目按最近活动时间排序'):''
+ const usageNote=sortByTokens()&&!usageData?(usageError?'用量暂不可用':'正在统计用量…'):''
+ $('count').textContent=['共 '+list.length+' 个会话',groupNote,pinsFirst?'置顶优先':'',sessionSort.selectedOptions[0].text,usageNote].filter(Boolean).join(' · ')
  $('page').textContent=page+1+' / '+pages;$('prev').disabled=!page;$('next').disabled=page+1>=pages;$('empty').hidden=!!list.length
  if(chosen)detail()
+}
+function showAttention(r){
+ const bar=$('attentionBar'),button=$('acknowledge'),note=$('attentionNote')
+ bar.hidden=!r||!needsAttention(r)
+ if(bar.hidden){
+  button.onclick=null
+  note.textContent=$('attentionState').textContent=''
+  return
+ }
+ const done=acknowledged(r)
+ const text=done?'本次提醒已移出“需关注”。':
+  r.status==='waiting'?'仅移出“需关注”，仍需在 Codex 中回复或审批。':
+  '确认后从“需关注”移除，不影响任务运行。'
+ const state=states[r.status]+(done?' · 已确认':' · 需关注')
+ if($('attentionState').textContent!==state)$('attentionState').textContent=state
+ if(note.textContent!==text)note.textContent=text
+ bar.classList.toggle('reviewed',done)
+ button.classList.toggle('primary',!done)
+ button.textContent=done?'撤销确认':'已确认'
+ button.onclick=()=>{
+  if(!saveMeta(r,{ack:done?null:attentionMarker(r)})){
+   note.textContent='浏览器无法保存，请允许本地存储后重试。'
+  }
+ }
 }
 function detail(){
  const r=d.rows.find(v=>key(v)==chosen)
  if(!r){$('drawer').close();return}
  $('drawerName').textContent=r.name
+ showAttention(r)
  if($('drawer').open&&!$('chat').hidden)refreshIfUpdated(r)
  const items=[...r.events.map(([t,k])=>[t,tags[k]]),...r.retry.slice(-12).map(([t,k])=>[t,'自动重试 · '+k])]
  if(r.failed)items.push([r.failed,'请求失败'])
- $('details').innerHTML='<h2>'+esc(r.name)+'</h2>'+pill(r)+'<div id="usageDetail">'+usageDetail(key(r))+'</div><section>'+[['项目目录',r.cwd],['模型',r.model+' · '+r.effort],['服务商 / 来源',r.provider+' / '+r.client+' · '+r.home],['关联进程',r.pid||'未匹配到在线进程'],['最近活动',stamp(r.last)],['会话 ID',r.id]].map(([k,v])=>'<div><small>'+k+'</small>'+esc(v)+'</div>').join('')+'</section><div class="rowActions"><button id="copy">复制会话 ID</button>'+actions(r)+'</div>'+(r.blocked?'<p class="muted">'+esc(r.blocked)+'</p>':'')+'<h2>近期事件</h2>'+items.sort((a,b)=>b[0]-a[0]).map(([t,l])=>'<p class="between"><small>'+stamp(t)+'</small>'+esc(l)+'</p>').join('')+'<p class="muted">只列近期任务标记与最近 12 条重试。日志超过 3 分钟无更新时，任务可能仍在运行。重试次数不等于独立故障次数。</p>'
+ $('details').innerHTML='<h2>'+esc(r.name)+'</h2>'+pill(r)+'<div id="usageDetail">'+usageDetail(key(r))+'</div><section>'+[['项目目录',r.cwd],['模型',r.model+' · '+r.effort],['服务商 / 来源',r.provider+' / '+r.client+' · '+r.home],['关联进程',r.pid||'未匹配到在线进程'],['本轮开始',r.started?stamp(r.started):'未记录'],['本轮耗时',duration(r.elapsed)],['最后有效活动',r.activity?stamp(r.activity):'未记录'],['判断依据',r.evidence],['元数据更新',stamp(r.last)],['会话 ID',r.id]].map(([k,v])=>'<div><small>'+k+'</small>'+esc(v)+'</div>').join('')+'</section><div class="rowActions"><button id="copy">复制会话 ID</button>'+actions(r)+'</div>'+(r.blocked?'<p class="muted">'+esc(r.blocked)+'</p>':'')+'<h2>近期事件</h2>'+items.sort((a,b)=>b[0]-a[0]).map(([t,l])=>'<p class="between"><small>'+stamp(t)+'</small>'+esc(l)+'</p>').join('')+'<p class="muted">只列近期任务标记与最近 12 条重试。日志超过 3 分钟无更新时，任务可能仍在运行。重试次数不等于独立故障次数。</p>'
+ if(r.pendingSince){
+  const pending=document.createElement('p')
+  pending.className='muted'
+  pending.textContent=[r.tools?r.tools+' 个工具尚未返回':'',r.requests?r.requests+' 个待回复或审批请求':'',
+    (r.requests?'已等待 ':'已运行 ')+duration(Math.max(0,d.now-r.pendingSince))].filter(Boolean).join(' · ')
+  $('details').querySelector('.pill').after(pending)
+ }
+ detailActions(r)
  $('copy').onclick=async()=>{try{await navigator.clipboard.writeText(r.id);$('copy').textContent='已复制'}catch{$('copy').textContent='请手动复制上方 ID'}}
+}
+async function readWorkspace(path,payload,signal){
+ const response=await localRequest('/api/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Monitor':'history'},body:JSON.stringify(payload),signal})
+ const out=await response.json()
+ if(!response.ok)throw Error(out.error||'读取失败')
+ return out
+}
+let scan,exporting
+$('openSearch').onclick=()=>{
+ $('allText').value=$('search').value.slice(0,120)
+ $('searchStatus').textContent='只搜索本机可见消息和进度，检索词和结果不会写入索引。'
+ $('searchBox').showModal()
+}
+$('closeSearch').onclick=()=>$('searchBox').close()
+$('searchBox').onclose=()=>{
+ if($('searchBox').open)return
+ scan?.abort()
+ $('allText').value='';$('results').replaceChildren();$('searchStatus').textContent='';$('searchGo').disabled=false
+}
+$('searchForm').onsubmit=async e=>{
+ e.preventDefault()
+ const query=$('allText').value.trim()
+ if(!query||$('searchGo').disabled)return
+ const controller=scan=new AbortController()
+ $('results').replaceChildren()
+ $('searchStatus').textContent='正在逐条检索本地对话…'
+ $('searchGo').disabled=true
+ try{
+  const out=await readWorkspace('search',{query},AbortSignal.any([controller.signal,AbortSignal.timeout(180000)]))
+  if(controller.signal.aborted||!access)return
+  const rows=new Map(d.rows.map(r=>[key(r),r]))
+  let total=0,count=0
+  for(const hit of out.matches){
+   const r=rows.get(key(hit))
+   if(!r)continue
+   count++;total+=hit.count
+   const b=document.createElement('button'),caption=document.createElement('small'),excerpt=document.createElement('span')
+   b.textContent=(r.archived?'[归档] ':'')+r.name
+   caption.textContent=project(r)+' · '+hit.count+' 条匹配'
+   textWithMarks(excerpt,hit.excerpt,query)
+   b.append(caption,excerpt)
+   b.onclick=()=>{
+    if(!d?.rows.some(v=>key(v)===key(r)))return
+    chosen=key(r);detail();$('drawer').showModal()
+    clearChat();$('findText').value=query;$('progressCheck').checked=true;readerTab(true)
+   }
+   $('results').append(b)
+  }
+  $('searchStatus').textContent=count+' 个会话 · '+total+' 条匹配'+(out.skipped?' · '+out.skipped+' 项记录或目录读取不完整':'')+' · 点击查看匹配消息'
+ }catch(err){if(!controller.signal.aborted&&access)$('searchStatus').textContent=err.name==='Error'?err.message:'检索未完成，请稍后重试'}
+ finally{if(scan===controller)$('searchGo').disabled=false}
+}
+function detailActions(r){
+ const bar=document.createElement('div')
+ bar.className='rowActions'
+ const note=document.createElement('small')
+ note.id='actionNote';note.setAttribute('role','status')
+ function add(text,fn){
+  const b=document.createElement('button');b.className='plain';b.textContent=text;b.onclick=fn;bar.append(b)
+  return b
+ }
+ for(const [prop,label] of [['star','收藏'],['pin','置顶']]){
+  add((meta(r)[prop]?'取消':'')+label,()=>{if(!saveMeta(r,{[prop]:!meta(r)[prop]}))note.textContent='浏览器无法保存设置'})
+ }
+ add('编辑标签',()=>editLabels(r))
+ const profile=/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/.test(r.resumeProfile||'')?r.resumeProfile:''
+ const command='codex '+(profile?'--profile '+profile+' ':'')+'resume '+r.id
+ const copy=add('复制恢复命令',async()=>{
+  try{await navigator.clipboard.writeText(command);note.textContent='已复制 '+command+'，请在对应的 Codex 环境中使用。'}
+  catch{note.textContent=command}
+ })
+ copy.title=command
+ copy.disabled=!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(r.id)
+ const download=add('导出 Markdown',async()=>{
+  if(exporting)return
+  const controller=exporting=new AbortController()
+  try{
+   note.textContent='正在整理可见消息…'
+   const out=await readWorkspace('export',{root:r.root,id:r.id},AbortSignal.any([controller.signal,AbortSignal.timeout(90000)]))
+   if(!access||controller.signal.aborted||chosen!==key(r))return
+   const a=document.createElement('a')
+   a.href=URL.createObjectURL(new Blob([out.markdown],{type:'text/markdown;charset=utf-8'}))
+   a.download='codex-'+r.id+'.md'
+   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),20000)
+   note.textContent='已导出 '+out.total+' 条消息。'+(out.skipped?'部分记录无法读取。':'')+'分享前请检查敏感信息。'
+  }catch(err){if(access)note.textContent='无法导出，请核对本地记录。'}
+  finally{if(exporting===controller)exporting=null}
+ })
+ download.title='导出所有可见消息，含进度。分享前请检查隐私。'
+ const tags=document.createElement('p')
+ tags.innerHTML=labels(r).map(tagHTML).join('')
+ $('details').querySelector('.rowActions').after(tags,bar,note)
+}
+let batchList=[],batchRunning=false
+$('batch').onclick=()=>{
+ if(managing||!picked.size)return
+ const action=batchAction()
+ batchList=d.rows.filter(r=>picked.get(key(r))===r.version&&!blockedReason(r,action))
+ if(!batchList.length)return
+ $('batchTitle').textContent='确认'+verbs[action]+' '+batchList.length+' 个会话？'
+ $('batchNames').textContent=batchList.map((r,i)=>(i+1)+'. '+r.name+' · '+r.client+' · '+project(r)).join('\n')
+ $('batchStatus').textContent='将逐条核对并执行，状态发生变化的会话将跳过。'+(action==='archive'?'可在已归档中恢复。':'恢复后不会自动运行。')
+ $('batchGo').textContent='确认'+verbs[action]
+ $('batchGo').hidden=false;$('batchBack').textContent='取消'
+ $('batchBox').showModal()
+}
+$('batchBack').onclick=()=>$('batchBox').close()
+$('batchBox').oncancel=e=>{if(batchRunning)e.preventDefault()}
+$('batchBox').onclose=()=>{if($('batchBox').open)return;batchList=[];$('batchNames').replaceChildren();$('batchStatus').replaceChildren();$('batchTitle').replaceChildren()}
+$('batchGo').onclick=async()=>{
+ if(managing||batchRunning||!batchList.length)return
+ const action=batchAction(),targets=batchList.slice(),errors=[]
+ let ok=0
+ managing=batchRunning=true
+ $('batchBack').disabled=$('batchGo').disabled=true
+ try{
+  for(const [i,r] of targets.entries()){
+   if(!access||stopped)break
+   $('batchStatus').textContent='正在处理 '+(i+1)+' / '+targets.length
+   try{
+    const t=await post('prepare',{root:r.root,id:r.id,action,version:r.version})
+    if(!access||t.id!==r.id||t.action!==action)throw Error('会话校验失败')
+    const result=await post('commit',{id:r.id,action,token:t.token})
+    if(!result.ok)throw Error('未确认结果')
+    picked.delete(key(r));ok++
+   }catch(err){
+    errors.push(r.name+' · '+(err.name==='Error'?err.message:'结果未知，请刷新核对'))
+    if(err.name!=='Error')break
+   }
+  }
+  if(!access)return
+  $('batchTitle').textContent=verbs[action]+'完成 '+ok+' / '+targets.length
+  $('batchNames').textContent=errors.join('\n')||'所有选中会话均已处理。'
+  $('batchStatus').textContent=errors.length?'请核对未完成的会话。不会自动重试。':''
+  $('batchGo').hidden=true;$('batchBack').textContent='关闭'
+ }finally{
+  managing=batchRunning=false
+  $('batchBack').disabled=$('batchGo').disabled=false
+  if(access)await load()
+ }
+}
+function clearWorkspace(){
+ showAttention(null)
+ scan?.abort();exporting?.abort()
+ for(const id of ['batchBox','labelBox','searchBox'])$(id).close()
+ for(const id of ['healthRows','healthPlot','healthTip','timeline','provider','projects','peak','incidentCount','results','labelList','batchNames','batchStatus','searchStatus'])$(id).replaceChildren()
+ picked.clear();visible=[];batchList=[]
+ $('labelText').value=$('allText').value=''
 }
 function sync(s,off=false){$('sync').textContent=s;$('sync').className=off?'off':''}
 async function load(){
@@ -470,13 +890,21 @@ async function load(){
  const n=await res.json()
  if(!access||stopped)return
  failedPolls=0
- if(notify&&d)for(const r of n.rows){
+ if(!changingNotice)desktop=n.tray
+ if(!n.tray?.available&&notify&&d)for(const r of n.rows){
   const old=d.rows.find(x=>key(x)===key(r))
-  if(old&&!r.archived&&active(old)&&old.status!==r.status&&['done','failed','quiet','stop','retry'].includes(r.status)){
+  if(old&&!r.archived&&active(old)&&old.status!==r.status&&['done','failed','quiet','stop','retry','waiting'].includes(r.status)){
    try{new Notification('Codex · '+states[r.status],{body:r.client+' · '+r.id.slice(0,8),tag:r.id})}catch{}
   }
  }
- d=n;sessionOptions();overview();render();$('warn').hidden=!d.warnings.length;$('warn').textContent=d.warnings.join(' · ')
+ if(!n.tray?.available&&notify&&d){
+  const recovered=n.network?.some(v=>{
+   const old=d.network?.find(o=>o.provider===v.provider)?.episodes[0],next=v.episodes[0]
+   return old&&!old.recovered&&next?.recovered&&old.start===next.start&&next.recovered>=d.now
+  })
+  if(recovered)try{new Notification('Codex · 服务恢复',{body:'受影响会话已正常结束',tag:'network-recovery'})}catch{}
+ }
+ d=n;button();sessionOptions();overview();render();drawHealth();$('warn').hidden=!d.warnings.length;$('warn').textContent=d.warnings.join(' · ')
  $('time').textContent='最近更新 '+stamp(d.now);sync(paused?'已暂停':'监控中',paused)
  }catch{
   if(!access||stopped)return
@@ -487,8 +915,19 @@ async function load(){
 document.onclick=e=>{
  const act=e.target.closest('[data-action]')
  if(act){const row=d.rows.find(r=>key(r)===act.dataset.target);if(row&&!blockedReason(row,act.dataset.action))ask(row,act.dataset.action);return}
- const btn=e.target.closest('[data-tab]');if(btn){tab=btn.dataset.tab;page=0;if(btn.classList.contains('card')){$('source').value='';$('search').value=''}render()}
+ const btn=e.target.closest('[data-tab]');if(btn){picked.clear();tab=btn.dataset.tab;page=0;if(btn.classList.contains('card')){$('source').value='';$('search').value='';$('projects').value=''}render()}
  const tr=e.target.closest('[data-key]');if(tr){
+   const r=visible.find(v=>key(v)===tr.dataset.key)
+   if(!r)return
+   if(e.target.closest('[data-pick]')){
+    if(e.target.checked)picked.set(key(r),r.version)
+    else picked.delete(key(r))
+    selection();return
+   }
+   if(e.target.closest('[data-star]')){
+    if(!saveMeta(r,{star:!meta(r).star}))toast('浏览器无法保存收藏')
+    return
+   }
    chosen=tr.dataset.key
    detail()
    $('drawer').showModal()
@@ -496,13 +935,174 @@ document.onclick=e=>{
    else openReader()
  }
 }
-$('drawer').onclose=()=>{chosen='';clearChat();$('details').replaceChildren()};$('close').onclick=()=>$('drawer').close()
+$('drawer').onclose=()=>{if($('drawer').open)return;exporting?.abort();chosen='';showAttention(null);clearChat();$('details').replaceChildren()};$('close').onclick=()=>$('drawer').close()
 $('prev').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()}
-$('search').oninput=$('source').onchange=()=>{page=0;render()}
+$('search').oninput=$('source').onchange=()=>{picked.clear();page=0;render()}
 $('refresh').onclick=load;$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'继续刷新':'暂停刷新';if(paused)sync('已暂停',true);else load()}
-function button(){$('notice').textContent=notify?'关闭通知':'开启通知'}
-$('notice').onclick=async()=>{if(!notify&&(!window.Notification||await Notification.requestPermission()!=='granted'))return toast('浏览器未允许通知');notify=!notify;savePreference('notify',notify?'on':'off');button();toast(notify?'页面开启时通知会话状态变化':'已关闭通知')}
-$('stop').onclick=async()=>{if(!confirm('停止本地监控服务？不会结束 Codex 任务。'))return
+function button(){
+ const el=$('notice'),native=desktop?.available
+ const enabled=native?desktop.enabled:notify
+ el.disabled=changingNotice||!d&&!desktop
+ el.textContent=(enabled?'关闭':'开启')+(native?'后台通知':'网页通知')
+ el.title=native?'与托盘同步，关闭网页后仍可收到 Windows 通知':'系统托盘暂不可用，仅在网页打开时通知'
+ el.setAttribute('aria-pressed',String(enabled))
+}
+$('notice').onclick=async()=>{
+ if(changingNotice)return
+ changingNotice=true;button()
+ try{
+  if(desktop?.available){
+   const res=await localRequest('/api/notifications',{method:'POST',headers:{'X-Monitor':'notifications'},body:desktop.enabled?'off':'on',signal:AbortSignal.timeout(5000)})
+   if(!res.ok)throw Error()
+   desktop=await res.json()
+   toast(desktop.enabled?'后台通知已开启，关闭网页后仍会提醒':'后台通知已关闭')
+  }else{
+   if(!notify&&(!window.Notification||await Notification.requestPermission()!=='granted'))return toast('浏览器未允许通知')
+   notify=!notify;savePreference('notify',notify?'on':'off')
+   toast(notify?'仅在页面开启时通知会话状态变化':'已关闭网页通知')
+  }
+ }catch{if(access)toast('无法更改通知设置，请刷新后重试')}
+ finally{changingNotice=false;button()}
+}
+// Keep cancellation available even when the dashboard is paused.
+let powerState=null,powerTimer,powerCode='',powerBusy=false,powerSeq=0,powerPoll=0
+function planDescription(o){
+ if(!o)return ''
+ return ['倒计时 '+duration(o.grace),o.guard?'独立脚本保护已开启':'',
+  o.wait?'等待用户满 '+o.wait+' 分钟可跳过':'',o.cutoff?'等待用户最晚至 '+stamp(o.cutoff):'',
+  o.wait||o.cutoff?'仅限明确等待输入的请求':'等待用户不限时'].filter(Boolean).join(' · ')
+}
+function showBlockers(id,items){
+ const el=$(id)
+ const html=(items||[]).map(b=>{
+  const since=b.pendingSince||b.started
+  const info=[b.client,b.archived?'已归档':'',since?'持续 '+duration(Math.max(0,Date.now()/1000-since)):'',
+   b.status==='waiting'&&!b.canExpire?'需继续核实，不能跳过':''].filter(Boolean)
+  return '<article><span class="pill '+esc(b.status)+'">'+esc(states[b.status]||(b.status==='script'?'脚本保护':'待核实'))+'</span><b>'+esc(b.name)+'</b><small>'+esc([b.reason,...info].join(' · '))+'</small></article>'
+ }).join('')
+ if(el.innerHTML!==html)el.innerHTML=html
+}
+function displayPlan(s){
+ $('powerActivity').hidden=!s.enabled
+ const count=s.blockers?.length||0
+ $('powerSummary').textContent='关机计划详情'+(count?' · 仍需等待 '+count+' 项':'')
+ $('planDescription').textContent=s.enabled?planDescription(s.options):''
+ showBlockers('liveBlockers',s.enabled?s.blockers:[])
+ const r=s.report
+ $('lastPlan').hidden=!r
+ if(!r){$('reportBody').replaceChildren();return}
+ const state=['已保存关机前快照，提交结果未知','关机请求已提交','关机请求失败'][r.result]||'结果未知'
+ const html='<p>'+stamp(r.started)+' — '+stamp(r.finished)+' · '+state+'</p><div class="reportGrid">'+
+  [['监控时长',duration(r.finished-r.started)],['正常结束',r.completed],['失败或中断',r.interrupted],['超时跳过',r.skipped],['观测重试',r.retries],['Token 增量',tokenNumber(r.tokens)]].map(([k,v])=>'<div><small>'+k+'</small><b>'+esc(v)+'</b></div>').join('')+
+  '</div><small>按本次计划期间发生变化的会话统计，含子代理，取每个会话最后一次结束结果。Token 为本机会话库计数增量，可能存在延迟。'+(r.partial?'部分计数缺失。':'')+(s.reportError?'报告未能写入磁盘。':'')+'此报告无法证明 Windows 已完成关机。</small>'
+ if($('reportBody').innerHTML!==html)$('reportBody').innerHTML=html
+}
+function showPower(s){
+ if(!access||s.revision<(powerState?.revision??-1)||(powerState?.dismissed&&powerState.revision===s.revision))return
+ powerState=s
+ displayPlan(s)
+ const countdown=s.enabled&&s.seconds!==null
+ $('powerStart').hidden=s.enabled
+ $('powerStart').disabled=false
+ $('powerBanner').hidden=!s.enabled&&!s.message
+ $('powerBanner').dataset.counting=String(countdown)
+ $('powerTitle').textContent=!s.enabled?'自动关机未启用':!countdown?'自动关机已启用':s.seconds>0?s.seconds+' 秒后关机':'正在做关机前的最后检查'
+ const message=s.message+(countdown?'。出现新任务将停止倒计时。':'')
+ if($('powerMessage').textContent!==message)$('powerMessage').textContent=message
+ $('powerCancel').textContent=s.enabled?'取消自动关机':'知道了'
+ if(s.enabled&&$('powerDialog').open)$('powerDialog').close()
+}
+async function powerRequest(action,payload={}){
+ const res=await localRequest('/api/power/'+action,{method:'POST',headers:{'X-Monitor':'power','Content-Type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)})
+ const data=await res.json()
+ if(!res.ok)throw Error(data.error||'无法确认自动关机状态')
+ return data
+}
+async function pollPower(){
+ clearTimeout(powerTimer)
+ const id=++powerPoll
+ try{
+  const r=await localRequest('/api/power',{signal:AbortSignal.timeout(4000)})
+  if(!r.ok)throw Error()
+  if(id===powerPoll)showPower(await r.json())
+ }catch{
+  if(access&&powerState?.enabled)$('powerTitle').textContent='无法确认关机状态，请从托盘取消'
+ }finally{
+  if(access&&id===powerPoll)powerTimer=setTimeout(pollPower,powerState?.enabled?1000:4000)
+ }
+}
+async function preparePower(){
+ if(powerBusy||powerState?.enabled)return
+ const seq=++powerSeq
+ powerCode=''
+ $('powerOptions').disabled=true
+ $('planCheck').textContent=''
+ showBlockers('preparedBlockers',[])
+ $('powerConfirm').disabled=true
+ $('powerError').hidden=true
+ $('powerInfo').textContent='正在核对会话和子代理…'
+ try{
+  const options={grace:Number($('grace').value),wait:Number($('waitMinutes').value),guard:$('guardScripts').checked,until:$('waitUntil').value}
+  const p=await powerRequest('prepare',options)
+  if(seq!==powerSeq||!$('powerDialog').open)return
+  powerCode=p.token
+  $('planCheck').textContent=planDescription(p.options)
+  showBlockers('preparedBlockers',p.blockers)
+  $('powerInfo').textContent='已检查 '+p.total+' 个会话（含子代理与归档），'+(p.waiting?'仍需等待或核实 '+p.waiting+' 个。':'当前所有会话均已停止工作。')+'正在重连或重试时会继续等待。重试耗尽、失败结束或中断均视为停止工作，关机计划仍然有效。'
+  if(p.options?.guard)$('powerInfo').textContent+=' 另有 '+p.blockers.filter(b=>b.status==='script').length+' 个受保护进程。'
+  $('powerConfirm').disabled=false
+ }catch(e){
+  if(seq===powerSeq)$('powerInfo').textContent=e.message
+ }finally{if(seq===powerSeq)$('powerOptions').disabled=false}
+}
+$('powerStart').onclick=()=>{
+ if(powerBusy||powerState?.enabled)return
+ $('powerAdvanced').open=false
+ $('grace').value='60'
+ $('waitMinutes').value='0'
+ $('guardScripts').checked=false
+ $('waitUntil').value=''
+ $('powerDialog').showModal()
+ preparePower()
+}
+$('powerOptions').onchange=preparePower
+$('waitUntil').oninput=()=>{
+ powerCode=''
+ $('powerConfirm').disabled=true
+}
+$('powerDialog').onclose=()=>{if($('powerDialog').open)return;powerSeq++;powerCode='';$('preparedBlockers').replaceChildren()}
+$('powerDialog').oncancel=e=>{if(powerBusy)e.preventDefault()}
+$('powerBack').onclick=()=>$('powerDialog').close()
+$('powerConfirm').onclick=async()=>{
+ if(!powerCode||powerBusy||!$('powerDialog').open)return
+ powerBusy=true
+ $('powerOptions').disabled=true
+ $('powerConfirm').disabled=$('powerBack').disabled=true
+ try{
+  showPower(await powerRequest('confirm',{token:powerCode}))
+  $('powerDialog').close()
+ }catch(e){
+  $('powerError').textContent=e.message+'。请核对面板或托盘状态。'
+  $('powerError').hidden=false
+ }finally{
+  powerBusy=false
+  $('powerOptions').disabled=false
+  $('powerBack').disabled=false
+  if(access)pollPower()
+ }
+}
+$('powerCancel').onclick=async()=>{
+ if($('powerCancel').disabled)return
+ if(!powerState?.enabled){$('powerBanner').hidden=true;powerState.dismissed=true;return}
+ $('powerCancel').disabled=true
+ try{
+  const s=await powerRequest('cancel')
+  showPower(s)
+  toast('已取消自动关机')
+ }catch{if(access)toast('未能确认取消，请立即从托盘右键菜单取消')}
+ finally{$('powerCancel').disabled=false}
+}
+$('stop').onclick=async()=>{if(!confirm('停止本地监控服务？这会取消自动关机，不会结束 Codex 任务。'))return
  try{const r=await localRequest('/stop',{method:'POST',headers:{'X-Monitor':'stop'}});if(!r.ok)throw Error();notices?.postMessage('stop');serviceStopped()}catch{toast('未能停止，请检查连接')}}
 
 let managing=false, ticket=null, writing=false, sequence=0
@@ -709,6 +1309,18 @@ try{
  notices.onmessage=e=>{if(e.data==='stop'&&access)serviceStopped()}
 }catch{}
 function lockPanel(title){
+ clearWorkspace()
+ for(const id of ['reportBody','liveBlockers','preparedBlockers','powerSummary','planDescription','planCheck'])$(id).replaceChildren()
+ $('lastPlan').hidden=$('powerActivity').hidden=true
+ clearTimeout(powerTimer)
+ $('powerDialog').close()
+ powerCode=''
+ powerState=null
+ $('powerInfo').textContent=''
+ $('powerMessage').textContent=''
+ $('powerTitle').textContent=''
+ $('powerBanner').hidden=true
+ document.title='Codex Monitor · 已锁定'
  clearInterval(poll)
  clearUsage()
  clearChart()
@@ -724,6 +1336,7 @@ function lockPanel(title){
  $('toast').hidden=true
  for(const id of ['rows','claims','stats','filters','details','who','where','identifier','drawerName','warn','resources','count','time','procs','askError'])$(id).replaceChildren()
  d=null
+ desktop=null
  sessionOptions()
  usageOptions()
  document.querySelector('main').hidden=true
@@ -757,9 +1370,11 @@ async function authenticate(){
   try{access=sessionStorage.getItem(authName)||''}catch{}
  }
  if(!access)return lockPanel('请从本机启动 Codex Monitor')
+ document.title='Codex Monitor · 本地会话 ('+location.port+')'
  $('locked').hidden=true
  $('controls').hidden=false
  document.querySelector('main').hidden=false
+ pollPower()
  button()
  await load()
  if(access)poll=setInterval(()=>{if(!paused)load()},5000)

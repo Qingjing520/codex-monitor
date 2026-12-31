@@ -15,15 +15,26 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent
-VERSION = "1.0.0"
-PROGRAM = ("monitor.py", "history.py", "usage.py")
-ASSETS = ("index.html", "app.js", "codex-monitor.png", "codex-monitor.ico")
-GUIDE = f"""Codex Monitor {VERSION} · Windows x64
+VERSION = "1.4.0"
+PROGRAM = ("monitor.py", "history.py", "usage.py", "tray.py", "power.py", "insights.py")
+ASSETS = (
+    "index.html",
+    "app.js",
+    "codex-monitor.png",
+    "codex-monitor.ico",
+    "tray-attention.ico",
+    "tray-running.ico",
+    "tray-failed.ico",
+)
+GUIDE = fr"""Codex Monitor {VERSION} · Windows x64
 
 1. 解压到自己的文件夹，双击 CodexMonitor.exe。无需安装 Python 或使用管理员权限。
 2. 程序会打开浏览器。首次使用前，请先在这台电脑上使用 Codex 创建会话。
-3. 关闭标签页后程序仍会运行。再次双击可打开面板，在页面底部点击“停止监控服务”即可退出。
-4. 更新时先停止旧版，再替换 EXE。可选的 homes.json 和 projects.json 放在 EXE 同一目录。
+3. 关闭标签页后仍可收到后台通知。单击系统托盘的像素猫打开面板，右键可切换通知、发送测试通知或退出。
+4. 退出会清除自动关机计划。更新前请确认计划已结束，再停止旧版并替换 EXE。请保留同目录中的可选配置 homes.json、projects.json 和 resume-profiles.json。
+5. 自动关机默认关闭。确认后，所有会话停止工作时按所选时长倒计时，默认 60 秒。重试时继续等待，重试耗尽、失败结束或中断也算停止。独立脚本保护及等待用户超时跳过均需手动选择。关闭网页仍有效，可在托盘取消。请先保存其他应用的工作。
+6. 在“网络健康”按服务商查看异常。点击“全文搜索”检索已保存的主会话。会话详情可设置置顶、标签和导出 Markdown。收藏和标签只保存在当前浏览器，导出后请注意隐私。
+7. 最近 30 天网络事件摘要和最近一次关机请求报告保存在 %LOCALAPPDATA%\.codex-monitor，不含聊天正文。可在退出后清除对应的 health-端口.sqlite 与 last-plan-端口.json。
 
 监控数据来自本机的 Codex 记录。执行归档、恢复或删除还需要可用的 Codex CLI。
 永久删除不可恢复。请在可信的个人账户下使用，勿分享授权链接、真实截图或本地配置。
