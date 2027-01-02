@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $python = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
 $pythonw = Join-Path $PSScriptRoot '.venv\Scripts\pythonw.exe'
 $entry = Join-Path $PSScriptRoot 'monitor.py'
-foreach ($file in @($python, $pythonw, $entry, 'history.py', 'usage.py', 'tray.py', 'power.py', 'insights.py', 'index.html', 'app.js', 'codex-monitor.ico', 'codex-monitor.png', 'tray-running.ico', 'tray-attention.ico', 'tray-failed.ico')) {
+foreach ($file in @($python, $pythonw, $entry, 'history.py', 'desktop.py', 'memory_tools.py', 'usage.py', 'tray.py', 'power.py', 'insights.py', 'engineering.py', 'english.py', 'index.html', 'app.js', 'codex-monitor.ico', 'codex-monitor.png', 'tray-running.ico', 'tray-attention.ico', 'tray-failed.ico')) {
     $path = if ([IO.Path]::IsPathRooted($file)) { $file } else { Join-Path $PSScriptRoot $file }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "缺少 $file。请确认已完整下载仓库，并运行 install.ps1。"

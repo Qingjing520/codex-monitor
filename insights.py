@@ -301,6 +301,57 @@ CODE = re.compile(
 TIMEOUT = re.compile(r"time[ _-]?out|timed out|deadline exceeded|超时", re.I)
 
 
+# Labels, never raw error strings, are shared with the chart and session details.
+ERROR_KIND = re.compile(r"""\berror_kind["']?\s*[:=]\s*["']?([a-zA-Z0-9_-]{1,64})""", re.I)
+HTTP_STATUS = re.compile(r"""\bhttp_status_code["']?\s*[:=]\s*["']?([1-5][0-9]{2})\b""", re.I)
+CONNECTION_ERRORS = (
+    ("域名解析失败", re.compile(r"dns error|failed to lookup address|name resolution", re.I)),
+    ("连接中断", re.compile(r"stream disconnected|connection reset|broken pipe", re.I)),
+    ("连接失败", re.compile(r"connection refused|failed to connect|connect error", re.I)),
+)
+RETRY_ERRORS = (
+    ("域名解析失败", re.compile(r"\bdns\b|dns_error|no such host|getaddrinfo", re.I)),
+    ("TLS 握手失败", re.compile(r"(?:ssl|tls)[_ ](?:handshake|error)|certificate verify failed", re.I)),
+    ("连接中断", re.compile(r"connection[_ ](?:closed|aborted|reset)|unexpected eof|stream closed", re.I)),
+    ("连接失败", re.compile(r"connect(?:ion)?_(?:error|failed)|connection_refused|network (?:is )?unreachable|no route to host", re.I)),
+    ("请求限流", re.compile(r"rate[_ -]?limit(?:ed| exceeded)?\b|too many requests", re.I)),
+    ("流式响应异常", re.compile(r"stream (?:ended|error|failed|interrupted)|incomplete stream", re.I)),
+)
+
+
+def signal_reason(msg):
+    code = CODE.search(msg)
+    if code:
+        return code[1]
+    if TIMEOUT.search(msg):
+        return "超时"
+    for label, pattern in CONNECTION_ERRORS:
+        if pattern.search(msg):
+            return label
+    return "其他"
+
+
+def retry_reason(msg):
+    """One reason per retry. A generic stream error does not prove a network fault."""
+    code = HTTP_STATUS.search(msg)
+    if code:
+        return code[1]
+    reason = signal_reason(msg)
+    if reason != "其他":
+        return reason
+    for label, pattern in RETRY_ERRORS:
+        if pattern.search(msg):
+            return label
+    kind = ERROR_KIND.search(msg)
+    if kind:
+        key = kind[1].lower()
+        if key in {"stream", "stream_error", "stream_disconnected"}:
+            return "流式响应异常"
+        if key in {"network", "network_error", "transport", "transport_error"}:
+            return "网络传输异常"
+    return "其他"
+
+
 def observations(conn, previous, now, days=7):
     """Incremental log projection. No request bodies or URLs leave this function."""
     limit = conn.execute("select coalesce(max(id),0) from logs").fetchone()[0]
@@ -325,21 +376,7 @@ def observations(conn, previous, now, days=7):
     ):
         retry = target.endswith("responses_retry")
         msg = msg or ""
-        code = CODE.search(msg)
-        reason = code[1] if code else "超时" if TIMEOUT.search(msg) else "其他"
-        if reason == "其他":
-            if re.search(
-                r"dns error|failed to lookup address|name resolution", msg, re.I
-            ):
-                reason = "域名解析失败"
-            elif re.search(
-                r"stream disconnected|connection reset|broken pipe", msg, re.I
-            ):
-                reason = "连接中断"
-            elif re.search(
-                r"connection refused|failed to connect|connect error", msg, re.I
-            ):
-                reason = "连接失败"
+        reason = retry_reason(msg) if retry else signal_reason(msg)
         if retry or reason != "其他":
             seen.append((ts + fraction / 1e9, tid, reason, retry))
     return limit, seen
@@ -368,11 +405,21 @@ def journal(path, rows, signals, now, read_completions):
         merged = defaultdict(list)
         completed = defaultdict(list)
         additions = []
+        refined = set()
         for sid, key in keys.items():
             counts = Counter(signals.get(key, ()))
             previous = old[key]
             if not counts and not previous:
                 continue
+            # Older builds stored some retries as "other". Reclassify only
+            # previously unknown samples matched by session and exact timestamp.
+            # Do not count the new label as a second retry, even across restarts.
+            for (ts, code, retry), n in (counts - previous).items():
+                unknown = ts, "其他", True
+                if (retry and code != "其他" and cutoff <= ts <= now
+                        and previous[unknown] > counts[unknown]):
+                    previous[unknown] = max(counts[unknown], previous[unknown] - n)
+                    refined.add((sid, ts))
             for ts in read_completions(key):
                 if cutoff <= ts <= now:
                     counts[ts, "", False] = 1
@@ -380,7 +427,9 @@ def journal(path, rows, signals, now, read_completions):
                 ts, code, retry = event
                 if not cutoff <= ts <= now:
                     continue
-                if previous[event] < n:
+                if previous[event] < n or (
+                    retry and code == "其他" and (sid, ts) in refined
+                ):
                     additions.append((sid, ts, code, int(retry), n))
                 if code:
                     merged[key].extend([event] * n)
@@ -388,6 +437,10 @@ def journal(path, rows, signals, now, read_completions):
                     completed[key].append(ts)
         with db:
             db.execute("delete from samples where at<?", (cutoff,))
+            db.executemany(
+                "delete from samples where session=? and at=? and code='其他' and retry=1",
+                refined,
+            )
             db.executemany(
                 "insert or replace into samples values(?,?,?,?,?)", additions
             )

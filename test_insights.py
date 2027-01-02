@@ -162,6 +162,45 @@ class ActivityTests(unittest.TestCase):
 
 
 class HealthTests(unittest.TestCase):
+    def test_retry_classification_priority_and_redaction(self):
+        for text, reason in (
+            ('error_kind="request_timeout"', "超时"),
+            ('error_kind="stream"', "流式响应异常"),
+            ('error_kind="stream" connection reset by peer', "连接中断"),
+            ('error_kind="stream" failed to lookup address', "域名解析失败"),
+            ("failed to connect", "连接失败"),
+            ("TLS handshake failed", "TLS 握手失败"),
+            ('error_kind="network_error"', "网络传输异常"),
+            ('error_kind="connection_failed"', "连接失败"),
+            ('error_kind="rate_limit"', "请求限流"),
+            ('error_kind="stream" http_status_code=503', "503"),
+            ('error_kind="retry_limit" http_status_code=429', "429"),
+            ('unexpected status 504 gateway timeout', "504"),
+            ('HTTP 502', "502"),
+            ('error_kind="request_timeout" http_status_code=500', "500"),
+            ('error_kind="custom_private_kind"', "其他"),
+            ("retrying request id=502", "其他"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(ins.retry_reason("private " + text), reason)
+
+    def test_retry_refinement_keeps_multiplicity_and_survives_rotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "health.db"
+            key = ("r", "a")
+            at = NOW - 5.125
+            stale = (at, "其他", True)
+            stream = (at, "流式响应异常", True)
+            failure = (at, "502", False)
+            def read(samples):
+                signals, _ = ins.journal(path, [self.row()], {key: samples}, NOW, lambda _: [])
+                return sorted(signals[key])
+            read([stale, stale, failure, (at - .5, "其他", True)])
+            refined = [stream, stale, failure, (at - .5, "其他", True)]
+            self.assertEqual(read(refined), sorted(refined))
+            self.assertEqual(read(refined), sorted(refined))
+            self.assertEqual(read([]), sorted(refined))
+
     def test_recovery_survives_tail_eviction_restart_and_rotated_logs(self):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Path(tmp) / "events.db"
@@ -293,6 +332,7 @@ class HealthTests(unittest.TestCase):
 
 class LibraryTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(m, "search_cache", m.history.SearchCache()))
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
@@ -348,6 +388,146 @@ class LibraryTests(unittest.TestCase):
             self.assertFalse(m.search_history({"query": text})["matches"])
         with self.assertRaises(m.Refused):
             m.search_history({"query": " "})
+
+    def test_search_reuses_sanitized_rows_for_new_queries_and_pages(self):
+        tid = self.add()
+        self.add(archive=True)
+        with patch.object(m.history, "read_file", wraps=m.history.read_file) as read:
+            m.search_history({"query": "missingQuery"})
+            result = m.search_history({"query": "Needle"})
+            self.assertEqual([r["count"] for r in result["matches"]], [2, 2])
+            page = m.history_page({"id": tid, "root": "r", "query": "nEedLe"})
+            self.assertEqual([x["no"] for x in page["messages"]], [0, 1])
+            page["messages"][0]["text"] = "changed"
+            self.assertEqual(
+                m.history_page({"id": tid, "root": "r", "before": "1"})["messages"][0][
+                    "text"
+                ],
+                "Needle password=[已隐藏]",
+            )
+            self.assertEqual(read.call_count, 2)
+        cache = repr(m.search_cache.entries)
+        for hidden in ("removedText", "hiddenOutput", "exampleSecret", "missingQuery"):
+            self.assertNotIn(hidden.casefold(), cache.casefold())
+
+    def test_search_invalidates_appends_rollback_replacement_and_removal(self):
+        tid = self.add()
+        self.add(archive=True)
+        path = next((self.root / "sessions").glob("*.jsonl"))
+
+        def check():
+            return m.search_history({"query": "新内容"})
+
+        self.assertEqual(check()["matches"], [])
+        with patch.object(m.history, "read_file", wraps=m.history.read_file) as read:
+            with path.open("ab") as fp:
+                fp.write(record(1, "user_message", message="新内容"))
+            self.assertEqual(check()["matches"][0]["id"], tid)
+            self.assertEqual(read.call_count, 1)
+            with path.open("ab") as fp:
+                fp.write(record(0, "thread_rolled_back", num_turns=1))
+            self.assertEqual(check()["matches"], [])
+            tmp = path.with_suffix(".new")
+            tmp.write_bytes(
+                record(1, "meta", "session_meta", id=tid, source="subagent")
+                + record(0, "user_message", message="新内容")
+            )
+            tmp.replace(path)
+            self.assertEqual(check()["matches"], [])
+            with self.assertRaises(m.Refused):
+                m.history_page({"root": "r", "id": tid})
+            path.unlink()
+            self.assertEqual(check(), dict(matches=[], skipped=1))
+
+    def test_search_expiry_budget_and_forget(self):
+        tid = self.add()
+        m.search_history({"query": "needle"})
+        cache = m.search_cache
+        cache.budget = cache.size + 60
+        self.add()
+        with patch.object(m.history, "read_file", wraps=m.history.read_file) as read:
+            for _ in range(2):
+                self.assertEqual(
+                    len(m.search_history({"query": "needle"})["matches"]), 2
+                )
+                self.assertLessEqual(cache.size, cache.budget)
+            self.assertEqual(read.call_count, 2)
+        cache.expire(forget=tid)
+        self.assertEqual(cache.size, 0)
+        m.search_history({"query": "needle"})
+        cache.ttl = 0
+        cache.expire()
+        self.assertFalse(cache.entries)
+        cache.budget = 1
+        self.assertEqual(len(m.search_history({"query": "needle"})["matches"]), 2)
+        self.assertEqual(cache.size, 0)
+
+    def test_file_changes_during_scan_are_not_cached(self):
+        self.add()
+        original = m.history.read_file
+
+        def append(path, *args, **kwargs):
+            out = original(path, *args, **kwargs)
+            with path.open("ab") as fp:
+                fp.write(record(0, "agent_message", message="later message"))
+            return out
+
+        with patch.object(m.history, "read_file", side_effect=append):
+            m.search_history({"query": "needle"})
+        self.assertFalse(m.search_cache.entries)
+        self.assertEqual(
+            m.search_history({"query": "later message"})["matches"][0]["count"], 1
+        )
+
+    def test_stream_order_disconnect_and_ordinary_results(self):
+        older = self.add()
+        newer = self.add(archive=True)
+        self.db.execute("alter table threads add column updated_at integer default 1")
+        self.db.execute("update threads set updated_at=4 where id=?", (newer,))
+        self.db.commit()
+        req = {"query": "needle"}
+        chunks = []
+
+        def stop(batch):
+            if batch["matches"]:
+                raise m.SearchDisconnected()
+
+        with self.assertRaises(m.SearchDisconnected):
+            m.search_history(req, emit=stop)
+        self.assertFalse(m.search_lock.locked())
+        m.search_history(req, emit=chunks.append)
+        self.assertFalse(chunks[0]["done"])
+        self.assertTrue(chunks[-1]["done"])
+        self.assertEqual(chunks[-1]["processed"], 2)
+        hits = [r for c in chunks for r in c["matches"]]
+        self.assertEqual([r["id"] for r in hits], [newer, older])
+        self.assertEqual(hits, m.search_history(req)["matches"])
+
+    def test_compact_events_keep_only_visible_messages(self):
+        tid = self.add()
+        path = next((self.root / "sessions").glob("*.jsonl"))
+        with path.open("ab") as fp:
+            for i, kind in enumerate(
+                ("CommandExecution", "AgentMessage", "Reasoning", "UserMessage")
+            ):
+                item = dict(
+                    type=kind,
+                    id=str(i),
+                    content=[dict(type="text", text="hit " + kind)],
+                )
+                rec = dict(
+                    timestamp="2026-01-01T10:20:30Z",
+                    ordinal=i,
+                    type="event_msg",
+                    payload=dict(
+                        type="item_completed", thread_id=tid, turn_id=tid, item=item
+                    ),
+                )
+                fp.write((json.dumps(rec, separators=(",", ":")) + "\n").encode())
+        hits = m.search_history({"query": "hit"})["matches"]
+        self.assertEqual(hits[0]["count"], 2)
+        self.assertEqual(hits[0]["excerpt"], "hit UserMessage")
+        self.assertEqual(m.search_history({"query": "needle"})["matches"], [])
 
     def test_export_respects_public_messages_and_fences(self):
         tid = self.add(archive=True)

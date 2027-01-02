@@ -1,6 +1,7 @@
 """Local-only monitor for Codex session metadata and history."""
 
 import argparse
+import gc
 import hashlib
 import http.client
 import importlib.util
@@ -21,7 +22,7 @@ import psutil
 from pathlib import Path
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 
 def load_local_module(name):
@@ -40,13 +41,22 @@ if FROZEN:
     import insights
     import power
     import tray
+    import desktop
+    import memory_tools as mem
     import usage
+    import engineering as eng
+    import english
 else:
     history = load_local_module("history")
     insights = load_local_module("insights")
     power = load_local_module("power")
     tray = load_local_module("tray")
+    desktop = load_local_module("desktop")
+    mem = load_local_module("memory_tools")
     usage = load_local_module("usage")
+    eng = load_local_module("engineering")
+    english = load_local_module("english")
+cursor = eng.LogCursor()
 usage_index = usage.UsageIndex()
 usage_lock = threading.Lock()
 
@@ -224,6 +234,33 @@ def resume_profiles():
     }
 
 
+def log_checkpoint(conn, path, offset):
+    """Bind retry projections to a database generation even for strict reads."""
+    stat = path.stat()
+    row = conn.execute(
+        "select thread_id,ts,ts_nanos,process_uuid,target,level,"
+        "substr(feedback_log_body,-900) from logs where id=?",
+        (offset,),
+    ).fetchone()
+    fingerprint = hashlib.sha256(repr(tuple(row)).encode()).digest() if row else None
+    return stat.st_dev, stat.st_ino, fingerprint
+
+
+def desktop_builds(conn, fields):
+    """Only corroborate a fork with an unambiguous Desktop build in this store."""
+    if not {"cli_version", "source", "originator"} <= fields:
+        return set()
+    clients = defaultdict(set)
+    for version, client in conn.execute(
+        "select distinct cli_version,originator from threads "
+        "where source='vscode' and cli_version is not null and originator is not null"
+    ):
+        channel = usage.origin("vscode", client).channel
+        if channel != "cli":
+            clients[version].add(channel)
+    return {version for version, channels in clients.items() if channels == {"app"}}
+
+
 def collect(
     root,
     procs,
@@ -234,6 +271,7 @@ def collect(
     power_files=None,
     rollouts=None,
     inspection=None,
+    compatibility=None,
 ):
     checking = power_files is not None
     profiles = {} if checking or target else resume_profiles()
@@ -245,6 +283,11 @@ def collect(
     conn = connect(db)
     try:
         fields = {x[1] for x in conn.execute("pragma table_info(threads)")}
+        if not {"id", "rollout_path", "updated_at"} <= fields:
+            if compatibility is not None:
+                compatibility["stateSchema"] += 1
+            raise ValueError("Unsupported state database")
+        builds = set() if checking or target else desktop_builds(conn, fields)
         cols = [
             "id",
             "name",
@@ -276,23 +319,62 @@ def collect(
     touch = {}
     failures = {}
     logs = dbpath(root, "logs")
+    log_fields_known = bool(logs)
     if logs:
         conn = connect(logs)
         try:
-            for row in rows:
-                tid = row["id"]
-                hit = conn.execute(
-                    "select ts,process_uuid from logs where thread_id=? order by ts desc,ts_nanos desc limit 1",
-                    (tid,),
-                ).fetchone()
-                if hit:
-                    touch[tid] = tuple(hit)
+            log_fields = {x[1] for x in conn.execute("pragma table_info(logs)")}
+            if (
+                not {
+                    "thread_id",
+                    "process_uuid",
+                    "id",
+                    "ts",
+                    "ts_nanos",
+                    "target",
+                    "level",
+                    "feedback_log_body",
+                }
+                <= log_fields
+            ):
+                if compatibility is not None:
+                    compatibility["logSchema"] += 1
+                if checking or target:
+                    raise ValueError("Unsupported log database")
+                warnings.append("Codex 日志字段不兼容，已暂停会话管理。")
+                logs = None
+                conn.close()
+        except Exception:
+            conn.close()
+            raise
+    if logs:
+        try:
+            conn.execute("BEGIN")
             limit = conn.execute("select coalesce(max(id),0) from logs").fetchone()[0]
-            offset, seen = logcache.get(logs, (0, []))
-            if limit < offset:
+            resets = cursor.resets
+            touch = cursor.read(
+                conn,
+                logs,
+                [row["id"] for row in rows],
+                limit,
+                fresh=bool(checking or target),
+            )
+            if resets != cursor.resets:
+                logcache.pop(logs, None)
+                network_cache.pop(logs, None)
+            offset, seen, checkpoint = logcache.get(logs, (0, [], None))
+            if limit < offset or (
+                offset and log_checkpoint(conn, logs, offset) != checkpoint
+            ):
                 offset, seen = 0, []
+                network_cache.pop(logs, None)
+                cursor.stores.pop(logs, None)
+            if limit != offset or checkpoint is None:
+                checkpoint = log_checkpoint(conn, logs, limit)
             recent = conn.execute(
-                """select thread_id,ts,ts_nanos,target,substr(feedback_log_body,-450) from logs
+                """select thread_id,ts,ts_nanos,target,
+                substr(feedback_log_body,case when target='codex_core::responses_retry'
+                then -900 else -450 end) from logs
                 where id>? and id<=? and ts>=? and thread_id is not null and (target='codex_core::responses_retry' or
                 (target='codex_core::session::turn' and level in ('WARN','ERROR'))) order by id""",
                 (offset, limit, now - 86400),
@@ -301,15 +383,14 @@ def collect(
             for tid, ts, nanos, target, msg in recent:
                 msg = msg or ""
                 if target.endswith("responses_retry"):
-                    code = insights.CODE.search(msg)
-                    seen.append((tid, ts, nanos, code[1] if code else "其他"))
+                    seen.append((tid, ts, nanos, insights.retry_reason(msg)))
                 elif (
                     "unexpected status" in msg.lower()
                     or "stream disconnected" in msg.lower()
                     or insights.TIMEOUT.search(msg)
                 ):
                     seen.append((tid, ts, nanos, "fail"))
-            logcache[logs] = (limit, seen)
+            logcache[logs] = (limit, seen, checkpoint)
             for tid, ts, nanos, code in sorted(seen, key=lambda e: (e[1], e[2] or 0)):
                 ts += (nanos or 0) / 1_000_000_000
                 if code == "fail":
@@ -319,7 +400,10 @@ def collect(
         finally:
             conn.close()
     else:
-        warnings.append(root.name + " 无日志库")
+        if not log_fields_known:
+            warnings.append(root.name + " 无日志库")
+            if compatibility is not None:
+                compatibility["missingLogs"] += 1
     result = []
     for r in rows:
         i = r["id"]
@@ -351,7 +435,7 @@ def collect(
             if checking:
                 raise
             revision, ev, stamp, header = None, [], 0, usage.Origin()
-        source = usage.merge_origin(usage.origin(r["source"], r["originator"]), header)
+        source = usage.merge_origin(usage.origin(r["source"], r["originator"]), header, builds)
         if source.agent and not checking:
             continue
         if rollouts is not None and revision:
@@ -366,6 +450,11 @@ def collect(
         cached, info = activity_cache.get((root, i), (None, {}))
         if not revision or cached != revision:
             info = {}
+        if compatibility is not None and r["rollout_path"]:
+            if not revision:
+                compatibility["unreadable"] += 1
+            elif not ev and not info.get("last") and revision[1] > 4096:
+                compatibility["unknownEvents"] += 1
         status, details = insights.describe(
             info, status, live, retry[i], failures.get(i), now
         )
@@ -525,7 +614,7 @@ def gpu_loop():
             gpu = list(map(int, result.splitlines()[0].split(b",")))
         except Exception:
             gpu = None
-        time.sleep(10)
+        time.sleep(30 if last and last.get("refreshSeconds") == 20 else 10)
 
 
 def claims(warnings):
@@ -624,10 +713,22 @@ def stores(warnings=None):
     return {store_id(root): root for root in dict.fromkeys(p.resolve() for p in roots)}
 
 
+recent_usage = (0, None)
+
+
+def today_tokens():
+    stamp, value = recent_usage
+    if time.monotonic() - stamp > 4.5:
+        usage_snapshot()
+    return recent_usage[1]
+
+
 def usage_snapshot(now=None):
+    global recent_usage
     # Scanning large archives must never block the status or management lock.
     with usage_lock:
         records = []
+        builds = {}
         warnings = []
         for store, root in stores(warnings).items():
             try:
@@ -651,6 +752,7 @@ def usage_snapshot(now=None):
                         col if col in fields else "NULL" for col in columns
                     )
                     rows = conn.execute("select " + query + " from threads").fetchall()
+                    builds[store] = desktop_builds(conn, fields)
                 finally:
                     conn.close()
                 for tid, path, source, archived, tokens, client in rows:
@@ -665,8 +767,11 @@ def usage_snapshot(now=None):
                     )
             except (OSError, sqlite3.Error):
                 warnings.append("Unavailable store")
-        result = usage_index.report(records, history.rollout_path, now)
+        result = usage_index.report(records, history.rollout_path, now, desktop_builds=builds)
         result["unavailable"] = bool(warnings)
+        if now is None:
+            value = result["trend"]["7d"][-1]["total"]
+            recent_usage = time.monotonic(), value if result["sessions"] > result["missing"] else None
         return result
 
 
@@ -677,9 +782,21 @@ def snapshot():
     data = []
     signals = defaultdict(list)
     rollouts = {}
+    compatibility = dict(
+        stateSchema=0, logSchema=0, missingLogs=0, unknownEvents=0, unreadable=0
+    )
     for root in stores(warnings).values():
         try:
-            data.extend(collect(root, procs, now, warnings, rollouts=rollouts))
+            data.extend(
+                collect(
+                    root,
+                    procs,
+                    now,
+                    warnings,
+                    rollouts=rollouts,
+                    compatibility=compatibility,
+                )
+            )
         except Exception as e:
             warnings.append(root.name + " 读取异常 " + type(e).__name__)
             continue
@@ -717,13 +834,43 @@ def snapshot():
     except (OSError, sqlite3.Error):
         warnings.append("网络历史无法保存，本次仅显示现有日志")
         completed = {key: read_completions(key) for key in signals if key in rollouts}
+    # Fill gaps left by rotating Codex logs only after live state and action
+    # eligibility have been computed. Power checks never use the journal.
+    for row in data:
+        history_rows = signals.get((row["root"], row["id"]), ())
+        current = Counter(row["retry"])
+        retained = Counter(
+            (int(at), code)
+            for at, code, retry in history_rows
+            if retry and now - 86400 <= at <= now
+        )
+        # Keep concurrent retries distinct. Never drop a live event if a scan
+        # races a log rotation or only part of a store is available.
+        extra = retained - current
+        if extra:
+            row["retry"] = sorted(row["retry"] + [
+                (at, "历史未分类" if code == "其他" else code)
+                for at, code in extra.elements()
+            ])
+    if compatibility["stateSchema"] or compatibility["logSchema"]:
+        warnings.append(
+            "Codex 数据库字段发生变化，部分功能不可用。请查看设置中的兼容性报告。"
+        )
+    if compatibility["unknownEvents"] or compatibility["unreadable"]:
+        warnings.append("部分会话格式无法识别或暂时不可读，请查看兼容性报告。")
+    compatibility["versions"] = sorted(
+        usage.observed_versions.copy(), key=eng.version, reverse=True
+    )[:5]
+    memory = psutil.virtual_memory()
     return dict(
         now=now,
+        compatibility=compatibility,
         network=insights.network(data, signals, now, completed, days=30),
         claims=claims(warnings),
         rows=data,
         cpu=psutil.cpu_percent(),
-        ram=psutil.virtual_memory().percent,
+        ram=memory.percent,
+        availableRam=memory.available,
         gpu=gpu,
         processes=len(procs),
         warnings=warnings,
@@ -736,9 +883,11 @@ last = None
 
 def current_status():
     global last
+    search_cache.expire()
     with lock:
         if not last or not 0 <= time.time() - last["now"] < 3:
             last = snapshot()
+            last["refreshSeconds"] = eng.interval(last)
         return last
 
 
@@ -853,11 +1002,14 @@ def history_page(req, *, export=False):
         raise Refused("会话已移除或未保存。")
     try:
         path = history.rollout_path(root, tid, row[0])
-        if usage.file_origin(path, tid).agent:
-            raise Refused("仅支持主会话记录。")
         if export:
+            if usage.file_origin(path, tid).agent:
+                raise Refused("仅支持主会话记录。")
             return history.markdown(root, tid, row[0])
-        return history.load_page(root, tid, row[0], req)
+        cached = search_cache.get(path, tid, header_is_agent)
+        if cached[0] is None:
+            raise Refused("仅支持主会话记录。")
+        return history.load_page(root, tid, row[0], req, cached=cached)
     except ValueError as exc:
         raise Refused("未能核对会话文件或记录。") from exc
     except history.HistoryError as e:
@@ -867,18 +1019,34 @@ def history_page(req, *, export=False):
 
 
 search_lock = threading.Lock()
+search_cache = history.SearchCache()
 
 
-def search_history(req):
+def header_is_agent(payload):
+    return usage.origin(
+        payload.get("source"),
+        payload.get("originator"),
+        payload.get("parent_thread_id"),
+    ).agent
+
+
+class SearchDisconnected(Exception):
+    pass
+
+
+def search_history(req, emit=None):
     query = req.get("query", "").strip().casefold()
     if not 1 <= len(query) <= 256:
         raise Refused("请缩短或填写检索词。")
-    if not search_lock.acquire(blocking=False):
+    if not search_lock.acquire(timeout=0.75 if emit else 0):
         raise Refused("正在进行另一次全文检索，请稍后再试。")
     try:
         matches = []
+        jobs = []
+        scan_start = time.monotonic()
         skipped = 0
         warnings = []
+        search_cache.expire()
         for rid, root in stores(warnings).items():
             try:
                 db = dbpath(root, "state")
@@ -889,37 +1057,80 @@ def search_history(req):
                     fields = {
                         col[1] for col in conn.execute("pragma table_info(threads)")
                     }
+                    stamp = "updated_at" if "updated_at" in fields else "0"
                     rows = conn.execute(
-                        f"select id, rollout_path from threads where {main_thread_filter(fields)}"
+                        f"select id, rollout_path, {stamp} from threads where {main_thread_filter(fields)}"
                     ).fetchall()
                 finally:
                     conn.close()
             except (OSError, sqlite3.Error):
                 skipped += 1
                 continue
-            for tid, stored in rows:
-                try:
-                    if not stored or str(uuid.UUID(tid)) != tid:
-                        skipped += 1
-                        continue
-                    path = history.rollout_path(root, tid, stored)
-                    if usage.file_origin(path, tid).agent:
-                        continue
-                    hit, partial = history.find(root, tid, stored, query)
+            jobs.extend(
+                (at if type(at) is int else 0, rid, root, tid, stored)
+                for tid, stored, at in rows
+            )
+        jobs.sort(key=lambda job: job[0], reverse=True)
+        skipped += len(warnings)
+        processed = 0
+        last_sent = 0
+        first_hit = False
+
+        def pulse(force=False, done=False):
+            nonlocal last_sent
+            if not emit:
+                return
+            now = time.monotonic()
+            if not force and now - last_sent < 0.08 and len(matches) < 25:
+                return
+            emit(
+                dict(
+                    matches=matches.copy(),
+                    processed=processed,
+                    total=len(jobs),
+                    skipped=skipped,
+                    done=done,
+                )
+            )
+            last_sent = now
+            matches.clear()
+
+        if emit:
+            pulse(force=True)
+        for _, rid, root, tid, stored in jobs:
+            try:
+                if not stored or str(uuid.UUID(tid)) != tid:
+                    raise ValueError
+                path = history.rollout_path(root, tid, stored)
+                entries, partial = search_cache.get(
+                    path,
+                    tid,
+                    header_is_agent,
+                    pulse if emit else None,
+                    protect_since=scan_start,
+                )
+                if entries is not None:
+                    hit = history.find(entries, query)
                     skipped += int(bool(partial))
                     if hit:
                         matches.append(dict(id=tid, root=rid, **hit))
-                except (
-                    history.HistoryError,
-                    ImportError,
-                    OSError,
-                    TypeError,
-                    ValueError,
-                    AttributeError,
-                    RecursionError,
-                ):
-                    skipped += 1
-        return dict(matches=matches, skipped=skipped + len(warnings))
+            except (
+                history.HistoryError,
+                ImportError,
+                OSError,
+                TypeError,
+                ValueError,
+                AttributeError,
+                RecursionError,
+            ):
+                skipped += 1
+            processed += 1
+            if emit:
+                immediate = not first_hit and bool(matches)
+                first_hit |= immediate
+                pulse(force=immediate)
+        pulse(force=True, done=True)
+        return dict(matches=matches, skipped=skipped)
     finally:
         search_lock.release()
 
@@ -1024,6 +1235,7 @@ def perform(req, prepare):
     )
     if not ok or result.returncode:
         raise Refused("Codex 未确认完成，请核对列表并检查会话是否仍被占用。")
+    search_cache.expire(forget=tid)
     return dict(ok=True)
 
 
@@ -1094,6 +1306,112 @@ else:
     PUBLIC_ASSETS["/LICENSES.txt"] = ("LICENSE", "text/plain")
 
 
+class MemoryOptimization:
+    """Run a single explicit memory optimization request outside all monitoring locks."""
+
+    def __init__(self):
+        self.helper = ASSETS / "native" / "CodexMonitor.Memory.exe"
+        self.lock = threading.Lock()
+        self.result = {"state": "idle"}
+        self.next_allowed = 0
+        self.offers = {}
+
+    def supported(self):
+        return sys.platform == "win32"
+
+    def status(self):
+        with self.lock:
+            return dict(self.result, cooldown=max(0, int(self.next_allowed-time.monotonic()+0.999)))
+
+    def choices(self):
+        groups = mem.candidates()
+        with self.lock:
+            now = time.monotonic()
+            self.offers = {k: v for k, v in self.offers.items() if v[0] > now}
+            rows = []
+            for group in groups:
+                token = secrets.token_hex(12)
+                self.offers[token] = (now+120, group)
+                rows.append(dict(id=token, name=mem.APPS[group["name"]], exe=group["name"],
+                                 count=len(group["members"]), size=group["size"]))
+            while len(self.offers) > 256:
+                self.offers.pop(next(iter(self.offers)))
+        return rows
+
+    def start(self, mode, targets):
+        with self.lock:
+            now = time.monotonic()
+            if self.result["state"] == "running" or now < self.next_allowed:
+                return 409
+            if not self.supported() or mode == "deep" and not self.helper.is_file():
+                return 503
+            selected = []
+            for key in targets:
+                if key not in self.offers or self.offers[key][0] <= now:
+                    return 410
+                selected.append(self.offers[key][1])
+            if len({g["name"] for g in selected}) != len(selected):
+                return 400
+            self.offers.clear()
+            self.result = dict(state="running", mode=mode)
+            try:
+                threading.Thread(target=self.run, args=(mode, selected),
+                                 name="memory-optimization", daemon=True).start()
+            except RuntimeError:
+                self.result = dict(state="failed", mode=mode)
+                return 503
+            return 202
+
+    def deep(self):
+        code = subprocess.run(
+            [str(self.helper), "--request"], cwd=self.helper.parent,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).returncode
+        return {
+            0: "done", 10: "cancelled", 11: "denied", 12: "unsupported", 14: "busy",
+            22: "working", 23: "modified", 24: "standby",
+        }.get(code, "failed")
+
+    def run(self, mode, selected):
+        outcome = "failed"
+        before = after = None
+        report = {}
+        try:
+            pids = None
+            if mode == "light":
+                pids = [os.getpid()]
+            elif mode == "smart":
+                pids = [pid for group in selected for pid, _ in group["members"]]
+            initial = mem.snapshot(pids)
+            before = psutil.virtual_memory().available
+            if mode == "light":
+                report["cacheBytes"] = search_cache.clear()
+                gc.collect()
+                me = psutil.Process()
+                trimmed = mem.trim(me.pid, me.create_time(), me.name().casefold())
+                outcome = "done" if trimmed else "cacheOnly"
+            elif mode == "smart":
+                done = mem.trim_selected(selected)
+                report.update(processed=len(done), skipped=len(pids)-len(done))
+                initial = {k: initial[k] for k in done if k in initial}
+                outcome = "skipped" if not done else "partial" if len(done) < len(pids) else "done"
+            elif mode == "deep":
+                outcome = self.deep()
+            if outcome in ("done", "partial", "cacheOnly", "modified", "standby"):
+                time.sleep(0.6)
+                after = psutil.virtual_memory().available
+                report.update(mem.ranking(initial, mem.snapshot([pid for pid, _ in initial])))
+        except (OSError, subprocess.SubprocessError, psutil.Error):
+            pass
+        finally:
+            with self.lock:
+                delay = 30 if outcome in ("done", "partial", "cacheOnly", "modified", "standby") else 2
+                self.next_allowed = time.monotonic() + delay
+                self.result = dict(state=outcome, mode=mode, before=before, after=after,
+                                   finished=time.time(), **report)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -1103,7 +1421,11 @@ class Handler(BaseHTTPRequestHandler):
         if not typ.startswith("image/"):
             typ += "; charset=utf-8"
         self.send_header("Content-Type", typ)
-        self.send_header("Content-Length", str(len(data)))
+        if data is None:
+            self.close_connection = True
+            self.send_header("Connection", "close")
+        else:
+            self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -1111,8 +1433,31 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-ancestors 'none'; base-uri 'none'",
         )
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            if data is not None:
+                self.wfile.write(data)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            # A desktop window may be disposed while a snapshot is in flight.
+            self.close_connection = True
+
+    def stream_search(self, req):
+        started = False
+
+        def send(batch):
+            nonlocal started
+            try:
+                if not started:
+                    self.reply(None, "application/x-ndjson")
+                    started = True
+                self.wfile.write(json.dumps(batch).encode("ascii") + b"\n")
+            except OSError as exc:
+                raise SearchDisconnected from exc
+
+        try:
+            search_history(req, emit=send)
+        except SearchDisconnected:
+            return
 
     def valid(self):
         return self.headers.get("Host") == f"{HOST}:{PORT}" and self.headers.get(
@@ -1128,34 +1473,120 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.valid():
             return self.send_error(403)
+        if self.path == "/api/memory/candidates":
+            if not self.authenticated():
+                return self.send_error(401)
+            try:
+                choices = self.server.memory.choices()
+            except (OSError, psutil.Error):
+                return self.send_error(503)
+            return self.reply(json.dumps(choices).encode(), "application/json")
+        if self.path == "/api/memory":
+            if not self.authenticated():
+                return self.send_error(401)
+            state = self.server.memory.status()
+            ram = psutil.virtual_memory()
+            state.update(available=ram.available, percent=ram.percent)
+            return self.reply(json.dumps(state).encode(), "application/json")
+        if self.path in ("/api/settings", "/api/diagnostics"):
+            if not self.authenticated():
+                return self.send_error(401)
+            try:
+                state = (
+                    self.server.backups.state()
+                    if self.path == "/api/settings"
+                    else eng.diagnostics(
+                        current_status(),
+                        self.server.desktop and self.server.desktop.visible,
+                        search_cache.size,
+                        cursor,
+                    )
+                )
+                return self.reply(
+                    json.dumps(dict(state, version=eng.VERSION)).encode(),
+                    "application/json",
+                )
+            except OSError:
+                return self.send_error(503)
         if self.path in ("/api/status", "/api/usage", "/api/power"):
             if not self.authenticated():
                 return self.send_error(401)
             if self.path == "/api/power":
                 return self.reply(
-                    json.dumps(self.server.power.status()).encode(), "application/json"
+                    json.dumps(self.local_power(self.server.power.status())).encode(),
+                    "application/json",
                 )
             if self.path == "/api/usage":
                 return self.reply(
                     json.dumps(usage_snapshot()).encode(), "application/json"
                 )
             desktop = self.server.desktop
+            self.server.page_language = (
+                "en" if self.headers.get("X-Monitor-Language") == "en" else "zh"
+            )
             self.server.panel_seen.set()
             result = dict(
-                current_status(), tray=desktop.settings() if desktop else None
+                self.server.display_status(), tray=desktop.settings() if desktop else None
             )
+            if self.server.shell:
+                self.server.shell.update(result)
+            if self.headers.get("X-Monitor-Language") == "en":
+                result = english.status(result)
             data = json.dumps(result, ensure_ascii=False).encode()
             return self.reply(data, "application/json")
         if self.path == "/health":
             return self.reply(HEALTH, "text/plain")
-        if self.path in PUBLIC_ASSETS:
-            filename, content_type = PUBLIC_ASSETS[self.path]
+        path = {"/en/": "/", "/en/app.js": "/app.js"}.get(self.path, self.path)
+        if path in PUBLIC_ASSETS:
+            filename, content_type = PUBLIC_ASSETS[path]
             try:
                 data = (ASSETS / filename).read_bytes()
             except OSError:
                 return self.send_error(404)
+            if path != self.path:
+                data = english.asset(data, path)
             return self.reply(data, content_type)
         self.send_error(404)
+
+    def local_power(self, record):
+        if self.headers.get("X-Monitor-Language") != "en":
+            return record
+        return english.plan(record)
+
+    def maintenance(self, body):
+        if (
+            self.headers.get("X-Monitor") != "settings"
+            or self.headers.get_content_type() != "application/json"
+        ):
+            return self.send_error(403)
+        try:
+            req = json.loads(body)
+            if not isinstance(req, dict):
+                raise ValueError
+            if self.path == "/api/update":
+                if req:
+                    raise ValueError
+                try:
+                    result = eng.latest()
+                except (OSError, ValueError, http.client.HTTPException, RecursionError):
+                    return self.send_error(502)
+            elif self.path == "/api/attention":
+                result = self.server.review_incident(req)
+                if result is None:
+                    return self.send_error(409)
+            elif self.path == "/api/settings/validate":
+                return self.reply(eng.validate(req), "application/json")
+            else:
+                result = self.server.save_preferences(req)
+                if result is None:
+                    return self.send_error(409)
+            return self.reply(
+                json.dumps(result, ensure_ascii=False).encode(), "application/json"
+            )
+        except (ValueError, TypeError, RecursionError):
+            return self.send_error(400)
+        except OSError:
+            return self.send_error(503)
 
     def do_POST(self):
         # Consume the bounded request body before replying. Closing a socket
@@ -1163,7 +1594,13 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.connection.settimeout(6)
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 <= length <= 2048 or self.headers.get("Transfer-Encoding"):
+            large = self.path in ("/api/settings", "/api/settings/validate", "/api/attention")
+            maximum = (
+                eng.MAX_CONFIG + 256
+                if large and self.valid() and self.authenticated()
+                else 2048
+            )
+            if not 0 <= length <= maximum or self.headers.get("Transfer-Encoding"):
                 return self.send_error(400)
             body = self.rfile.read(length)
             if len(body) != length:
@@ -1172,16 +1609,49 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(400)
         if not self.valid() or self.headers.get("Origin") != URL:
             return self.send_error(403)
-        if self.path == "/api/unlock":
+        if self.path in ("/api/unlock", "/api/activate"):
             ticket = self.headers.get("X-Monitor-Login", "")
             if not redeem_ticket(ticket, self.server.started):
                 return self.send_error(401)
+            if self.path == "/api/activate":
+                action = self.headers.get("X-Monitor-Window", "open")
+                if not self.server.shell or action not in ("open", "mini", "browser"):
+                    return self.send_error(404)
+                if action == "browser":
+                    self.server.open_browser()
+                elif action == "mini":
+                    self.server.shell.open("show-mini")
+                else:
+                    self.server.open_panel()
+                return self.reply(b"ok", "text/plain")
             return self.reply(
                 json.dumps({"token": self.server.access_token}).encode(),
                 "application/json",
             )
         if not self.authenticated():
             return self.send_error(401)
+        if self.path == "/api/memory/optimize":
+            if self.headers.get("X-Monitor") != "memory" or self.headers.get_content_type() != "application/json":
+                return self.send_error(403)
+            try:
+                request = json.loads(body)
+                if not isinstance(request, dict) or set(request) != {"action", "mode", "targets"}:
+                    raise ValueError
+                mode, targets = request["mode"], request["targets"]
+                if (request["action"] != "optimize" or mode not in ("light", "smart", "deep")
+                    or not isinstance(targets, list) or len(targets) > len(mem.APPS)
+                    or bool(targets) != (mode == "smart")
+                    or not all(isinstance(t, str) and re.fullmatch("[0-9a-f]{24}", t) for t in targets)
+                    or len(set(targets)) != len(targets)):
+                    raise ValueError
+            except (ValueError, RecursionError):
+                return self.send_error(400)
+            code = self.server.memory.start(mode, targets)
+            if code != 202:
+                return self.send_error(code)
+            return self.reply(json.dumps(dict(state="running", mode=mode)).encode(), "application/json", 202)
+        if self.path in ("/api/settings", "/api/settings/validate", "/api/update", "/api/attention"):
+            return self.maintenance(body)
         if self.path in (
             "/api/power/prepare",
             "/api/power/confirm",
@@ -1216,11 +1686,15 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_error(400)
             except power.Refused as exc:
                 return self.reply(
-                    json.dumps({"error": str(exc)}).encode(), "application/json", 409
+                    json.dumps(self.local_power({"error": str(exc)})).encode(),
+                    "application/json",
+                    409,
                 )
             except (ValueError, RecursionError):
                 return self.send_error(400)
-            return self.reply(json.dumps(result).encode(), "application/json")
+            return self.reply(
+                json.dumps(self.local_power(result)).encode(), "application/json"
+            )
         if self.path == "/api/notifications":
             if self.headers.get("X-Monitor") != "notifications":
                 return self.send_error(403)
@@ -1250,6 +1724,8 @@ class Handler(BaseHTTPRequestHandler):
                 ):
                     return self.send_error(400)
                 if self.path == "/api/search":
+                    if self.headers.get("Accept") == "application/x-ndjson":
+                        return self.stream_search(req)
                     result = search_history(req)
                 elif self.path in reads:
                     result = history_page(req, export=self.path == "/api/export")
@@ -1264,6 +1740,8 @@ class Handler(BaseHTTPRequestHandler):
                 code, result = 503, dict(
                     error="本地服务或会话库暂时不可用，请刷新核对。"
                 )
+            if code != 200:
+                result = self.local_power(result)
             return self.reply(json.dumps(result).encode(), "application/json", code)
 
         if self.path != "/stop" or self.headers.get("X-Monitor") != "stop":
@@ -1278,20 +1756,105 @@ class LocalMonitor(ThreadingHTTPServer):
     allow_reuse_address = False
 
     def __init__(self, *args, **kwargs):
+        self.shell = None
         self.desktop = None
+        self.memory = MemoryOptimization()
         self.power = power.Plan(
             self.check_work,
             power.shutdown_windows,
             self.power_alert,
             scripts=script_processes,
         )
+        self.acknowledgements = {}
+        self.review_revision = 0
         self.panel_seen = threading.Event()
         self.opening_until = 0
         self.access_token = secrets.token_urlsafe(32)
         self.started = time.time()
         super().__init__(*args, **kwargs)
+        self.backups = eng.Backups(TICKET_DIR, self.server_port)
+        self.language = "zh"
+        self.page_language = None
         self.power.report_path = TICKET_DIR / f"last-plan-{self.server_port}.json"
         self.power.report = power.read_report(self.power.report_path)
+
+    def display_status(self):
+        snapshot = current_status()
+        with self.backups.lock:
+            markers, revision = self.acknowledgements, self.review_revision
+        return dict(tray.for_display(snapshot, markers), reviewRevision=revision,
+                    memoryAvailable=self.memory.supported())
+
+    def review_incident(self, req):
+        if set(req) != {"key", "marker", "ack"} or type(req["ack"]) is not bool:
+            raise ValueError
+        key, marker = req["key"], req["marker"]
+        if not isinstance(marker, str):
+            raise ValueError
+        eng.validate(dict(schema=1, settings={}, library=[[key, {"ack": marker}]]))
+        snapshot = current_status()
+        with self.backups.lock:
+            row = next((r for r in snapshot["rows"]
+                        if r["root"] + "/" + r["id"] == key), None)
+            if (not row or row["archived"] or row["status"] not in tray.ATTENTION
+                    or tray.attention_marker(row) != marker):
+                return None
+            state = self.backups.state()
+            if state["recovered"]:
+                raise OSError("Recover the damaged backup first")
+            doc = state["backup"] or dict(schema=1, settings={}, library=[])
+            markers = {k: v["ack"] for k, v in doc["library"] if v.get("ack")}
+            if req["ack"]:
+                markers[key] = marker
+            elif markers.get(key) == marker:
+                del markers[key]
+            saved = self.backups.save(eng.with_reviews(doc, markers), state["revision"])
+            if saved is None:
+                return None
+            self.set_acknowledgements(saved["backup"]["library"])
+            return dict(ok=True, reviewRevision=self.review_revision)
+
+    def save_preferences(self, req):
+        if set(req) not in ({"revision", "backup"}, {"revision", "backup", "preferenceRevision"},
+                            {"revision", "backup", "replaceReviews"}):
+            raise ValueError
+        doc = req["backup"]
+        eng.validate(doc)
+        with self.backups.lock:
+            state = self.backups.state()
+            replacing = req.get("replaceReviews") is True
+            # An explicit import requires an exact match. Ordinary saves can be
+            # rebased only when the intervening edits changed reviews alone.
+            if req["revision"] != state["revision"] and (
+                replacing or state["recovered"]
+                or req.get("preferenceRevision") != state["preferenceRevision"]
+            ):
+                return None
+            if not replacing and state["backup"]:
+                markers = {k: v["ack"] for k, v in state["backup"]["library"] if v.get("ack")}
+                doc = eng.with_reviews(doc, markers)
+            result = self.backups.save(doc, state["revision"])
+            if result is not None:
+                self.set_language(result)
+            return result
+
+    def set_acknowledgements(self, library):
+        markers = {k: v["ack"] for k, v in library if v.get("ack")}
+        if markers != self.acknowledgements:
+            self.acknowledgements = markers
+            self.review_revision += 1
+            if self.desktop:
+                self.desktop.wake.set()
+
+    def set_language(self, state):
+        self.set_acknowledgements((state.get("backup") or {}).get("library", []))
+        self.language = (
+            (state.get("backup") or {}).get("settings", {}).get("language", "zh")
+        )
+        if self.shell:
+            self.shell.config()
+        if self.desktop:
+            self.desktop.translate = english.translate if self.language == "en" else str
 
     def check_work(self):
         result = inspect_work()
@@ -1314,11 +1877,21 @@ class LocalMonitor(ThreadingHTTPServer):
         super().server_close()
 
     def open_panel(self):
+        if self.shell and self.shell.open():
+            return
+        self.open_browser()
+
+    def open_browser(self):
         # Wait for the newly launched page to authenticate and render its title.
         if not self.panel_seen.is_set() and time.monotonic() < self.opening_until:
             return
         if self.panel_seen.is_set() and os.name == "nt":
-            if tray.focus_panel(f"Codex Monitor · 本地会话 ({self.server_port})"):
+            title = (
+                "Local sessions"
+                if (self.page_language or self.language) == "en"
+                else "本地会话"
+            )
+            if tray.focus_panel(f"Codex Monitor · {title} ({self.server_port})"):
                 return
         if self.desktop and self.desktop.stop.is_set():
             return
@@ -1342,7 +1915,9 @@ def main(args):
     global PORT, URL
     parser = argparse.ArgumentParser(description="Codex Monitor")
     parser.add_argument("--port", type=int, default=PORT)
-    parser.add_argument("--silent", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    for option in ("silent", "mini", "browser", "show"):
+        mode.add_argument("--" + option, action="store_true")
     parser.add_argument("--check", action="store_true")
     options = parser.parse_args(args)
     if not 1024 <= options.port <= 65535:
@@ -1359,6 +1934,8 @@ def main(args):
     if not all((ASSETS / name).is_file() for name in required):
         raise FileNotFoundError("Missing monitor assets")
     if options.check:
+        if FROZEN and not MemoryOptimization().helper.is_file():
+            raise FileNotFoundError("Missing memory optimization helper")
         return
     try:
         server = LocalMonitor((HOST, PORT), Handler)
@@ -1373,26 +1950,55 @@ def main(args):
         finally:
             conn.close()
         if not options.silent:
-            launch_browser()
+            action = "browser" if options.browser else "mini" if options.mini else "open"
+            conn = http.client.HTTPConnection(HOST, PORT, timeout=10)
+            try:
+                conn.request("POST", "/api/activate", headers={
+                    "Origin": URL, "X-Monitor-Login": issue_ticket(), "X-Monitor-Window": action,
+                })
+                response = conn.getresponse()
+                if response.status != 200 or response.read(8) != b"ok":
+                    launch_browser()
+            finally:
+                conn.close()
         return
     with server:
         if os.name == "nt":
             server.desktop = tray.Desktop(
                 ASSETS,
                 TICKET_DIR / f"muted-{PORT}",
-                current_status,
+                server.display_status,
                 server.open_panel,
                 server.shutdown,
             )
+            server.shell = desktop.Host(
+                server, TICKET_DIR, ASSETS, issue_ticket, server.display_status, today_tokens, server.open_browser
+            )
+            server.desktop.shell = server.shell
             server.desktop.power = server.power
+            try:
+                server.set_language(server.backups.state())
+            except OSError:
+                pass
             server.desktop.start()
         try:
-            if not options.silent:
+            if options.browser:
+                server.open_browser()
+            elif options.mini and server.shell:
+                if not server.shell.open("show-mini"):
+                    server.open_browser()
+            elif (options.silent or (not options.show and server.shell
+                  and server.shell.hidden_flag.exists())) and server.desktop and server.desktop.visible:
+                if (TICKET_DIR / f"window-{PORT}.ini").exists():
+                    server.shell.open("silent")
+            elif not options.silent or (server.desktop and not server.desktop.visible):
                 server.open_panel()
             threading.Thread(target=gpu_loop, daemon=True).start()
             server.serve_forever()
         finally:
             server.power.cancel(close=True)
+            if server.shell:
+                server.shell.close()
             if server.desktop:
                 server.desktop.close()
 

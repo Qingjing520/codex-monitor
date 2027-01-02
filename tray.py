@@ -22,6 +22,41 @@ LABELS = {
 }
 
 
+def attention_marker(row):
+    """Match the marker format used by existing dashboard libraries."""
+    status = row["status"]
+    started = row.get("started") or 0
+    events = row.get("events") or ()
+    at = row.get("activity") or (events and events[0][0]) or row["last"]
+    if status == "waiting":
+        at = row.get("pendingSince") or at
+    elif status == "retry" and row["retry"]:
+        retries = row["retry"]
+        i = len(retries) - 1
+        while (i and retries[i][0] - retries[i - 1][0] <= 180
+               and retries[i - 1][0] >= started):
+            i -= 1
+        at = retries[i][0]
+
+    def stamp(value):
+        return str(int(value)) if int(value) == value else str(value)
+
+    return f"{status}/{stamp(started)}/{stamp(at)}"
+
+
+def for_display(snapshot, acknowledgements):
+    """Decorate only UI rows. Never change raw activity or shutdown checks."""
+    rows = []
+    for row in snapshot["rows"]:
+        if row["status"] in ATTENTION and not row["archived"]:
+            marker = attention_marker(row)
+            key = row["root"] + "/" + row["id"]
+            row = dict(row, attentionMarker=marker,
+                       acknowledged=acknowledgements.get(key) == marker)
+        rows.append(row)
+    return dict(snapshot, rows=rows)
+
+
 class Changes:
     """Retain only status markers, never session names, paths or messages."""
 
@@ -35,10 +70,12 @@ class Changes:
         rows = [r for r in snapshot["rows"] if not r["archived"]]
         counts = Counter(r["status"] for r in rows)
         active = sum(counts[s] for s in ACTIVE)
-        attention = sum(counts[s] for s in ATTENTION)
+        alerts_by_status = Counter(r["status"] for r in rows
+                                   if r["status"] in ATTENTION and not r.get("acknowledged"))
+        attention = sum(alerts_by_status.values())
         badge = (
             "failed"
-            if counts["failed"]
+            if alerts_by_status["failed"]
             else "attention" if attention else "running" if active else "idle"
         )
         summary = f"进行中 {active} · 需关注 {attention}"
@@ -210,14 +247,21 @@ class Desktop:
         self.open_panel = open_panel
         self.shutdown = shutdown
         self.power = None
+        self.shell = None
         self.ready = threading.Event()
         self.stop = threading.Event()
+        self.wake = threading.Event()
         self.guard = threading.Lock()
         self.visible = False
         self.window = None
         self.badge = "idle"
         self.summary = "正在读取会话…"
         self.enabled = not preference.exists()
+        self.banner_flag = preference.with_name("banner-" + preference.name.removeprefix("muted-"))
+        self.use_banner = self.banner_flag.exists()
+        self.test_lock = threading.Lock()
+        self.testing = None
+        self.translate = lambda value: value
         self.last_open = 0
         self.opening = threading.Lock()
         self.thread = threading.Thread(target=self.run, name="tray", daemon=True)
@@ -242,6 +286,7 @@ class Desktop:
 
     def close(self):
         self.stop.set()
+        self.wake.set()
         if self.window:
             post(self.window, WM_CLOSE, 0, 0)
         self.thread.join(3)
@@ -249,9 +294,13 @@ class Desktop:
     def watch(self):
         changes = Changes()
         while not self.stop.is_set():
+            delay = 5
             try:
                 snapshot = self.read_status()
+                if self.shell:
+                    self.shell.update(snapshot)
                 badge, summary, message = changes.update(snapshot)
+                delay = snapshot.get("refreshSeconds", 5)
             except Exception:
                 badge, summary, message = "attention", "暂时无法读取状态", ""
             if self.stop.is_set():
@@ -261,8 +310,49 @@ class Desktop:
             if changed or not self.visible:
                 post(self.window, REFRESH, 0, 0)
             if message and self.enabled and self.visible:
-                self.balloon("Codex Monitor", message)
-            self.stop.wait(5)
+                self.task_notice(message)
+            self.wake.wait(delay)
+            self.wake.clear()
+
+    def task_notice(self, message):
+        if self.use_banner and self.shell:
+            if self.shell.notice(self.translate(message)):
+                return
+        self.balloon("Codex Monitor", message)
+
+    def test_notification(self):
+        # Shell_NotifyIcon can accept a request then immediately expire it.
+        # Never wait for callbacks on the thread that pumps the tray messages.
+        if not self.test_lock.acquire(blocking=False):
+            return
+        try:
+            if self.use_banner and self.shell:
+                text = "Monitor 横幅测试。任务提醒将显示在这里。"
+            else:
+                events = []
+                self.testing = events
+                try:
+                    accepted = self.balloon("Codex Monitor · 测试通知", "这是 Windows 系统通知测试。")
+                    if accepted and not self.stop.wait(1.2):
+                        if any(code in (NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT) for code in events):
+                            text = "Windows 通知很快消失。可检查系统通知和勿扰模式，或在托盘勾选“改用 Monitor 横幅”。"
+                        elif NIN_BALLOONSHOW in events or NIN_BALLOONUSERCLICK in events:
+                            text = "Windows 已返回显示回执。若没看到系统通知，可在托盘勾选“改用 Monitor 横幅”。"
+                        else:
+                            text = "Windows 已接收请求，尚无显示回执。可在托盘勾选“改用 Monitor 横幅”。"
+                    else:
+                        text = "Windows 未接受测试通知。可在托盘勾选“改用 Monitor 横幅”。"
+                finally:
+                    self.testing = None
+            if self.stop.is_set():
+                return
+            if not self.enabled:
+                text += " 后台通知当前已关闭。"
+            message = self.translate(text)
+            if not self.shell or not self.shell.notice(message, test=True):
+                user.MessageBoxW(None, message, "Codex Monitor", 0x40 | 0x40000)
+        finally:
+            self.test_lock.release()
 
     def icon_data(self, flags):
         data = NotifyIcon()
@@ -276,13 +366,13 @@ class Desktop:
         data = self.icon_data(NIF_MESSAGE | NIF_ICON | NIF_TIP)
         data.uCallbackMessage = CALLBACK
         data.hIcon = self.icons[self.badge]
-        data.szTip = "Codex Monitor\n" + self.summary
+        data.szTip = "Codex Monitor\n" + self.translate(self.summary)[:108]
         self.visible = bool(notify(NIM_MODIFY if self.visible else NIM_ADD, data))
 
     def balloon(self, title, message):
         data = self.icon_data(NIF_INFO)
-        data.szInfoTitle = title
-        data.szInfo = message[:255]
+        data.szInfoTitle = self.translate(title)[:63]
+        data.szInfo = self.translate(message)[:255]
         data.dwInfoFlags = 1  # NIIF_INFO
         return bool(notify(NIM_MODIFY, data))
 
@@ -309,16 +399,23 @@ class Desktop:
         if not menu:
             return
         try:
-            append(menu, 0, 1, "打开监控面板")
-            append(menu, 1, 0, self.summary)
+            append(menu, 0, 1, self.translate("打开监控面板"))
+            if self.shell:
+                append(menu, 8 if self.shell.mini else 0, 6, self.translate("迷你悬浮窗"))
+                append(menu, 8 if self.shell.mini_pinned else 0, 9, self.translate("悬浮窗置顶"))
+                append(menu, 0, 7, self.translate("在浏览器中打开"))
+                append(menu, 8 if self.shell.browser_flag.exists() else 0, 8, self.translate("默认使用浏览器"))
+            append(menu, 1, 0, self.translate(self.summary))
             append(menu, 0x800, 0, None)
-            append(menu, 8 if self.enabled else 0, 2, "后台通知")
-            append(menu, 0, 3, "发送测试通知")
+            append(menu, 8 if self.enabled else 0, 2, self.translate("后台通知"))
+            if self.shell:
+                append(menu, 8 if self.use_banner else 0, 10, self.translate("改用 Monitor 横幅"))
+            append(menu, 0, 3, self.translate("发送测试通知"))
             if self.power and self.power.status()["enabled"]:
                 append(menu, 0x800, 0, None)
-                append(menu, 0, 5, "取消自动关机")
+                append(menu, 0, 5, self.translate("取消自动关机"))
             append(menu, 0x800, 0, None)
-            append(menu, 0, 4, "退出 Codex Monitor")
+            append(menu, 0, 4, self.translate("退出 Codex Monitor"))
             foreground(self.window)
             command = popup(menu, 0x102, point.x, point.y, 0, self.window, None)
             post(self.window, 0, 0, 0)
@@ -326,13 +423,29 @@ class Desktop:
             destroy_menu(menu)
         if command == 1:
             self.open()
+        elif command in (6, 9) and self.shell:
+            if not self.shell.open("mini" if command == 6 else "mini-pin"):
+                self.balloon("Codex Monitor", self.translate("桌面组件不可用"))
+        elif command == 7 and self.shell:
+            threading.Thread(target=self.shell.browser, daemon=True).start()
+        elif command == 8 and self.shell:
+            try:
+                self.shell.flag(self.shell.browser_flag, not self.shell.browser_flag.exists())
+            except OSError:
+                self.balloon("Codex Monitor", self.translate("桌面组件不可用"))
         elif command == 2:
             try:
                 self.set_enabled(not self.enabled)
             except OSError:
                 self.balloon("设置保存失败", "请检查本机应用数据目录权限。")
         elif command == 3:
-            self.balloon("Codex Monitor · 测试通知", "关闭浏览器后，监控服务仍会运行。")
+            threading.Thread(target=self.test_notification, daemon=True).start()
+        elif command == 10 and self.shell:
+            try:
+                self.shell.flag(self.banner_flag, not self.use_banner)
+                self.use_banner = not self.use_banner
+            except OSError:
+                self.balloon("设置保存失败", "请检查本机应用数据目录权限。")
         elif command == 4:
             threading.Thread(target=self.shutdown, daemon=True).start()
         elif command == 5 and self.power:
@@ -341,6 +454,9 @@ class Desktop:
 
     def procedure(self, hwnd, msg, wp, lp):
         if msg == CALLBACK:
+            events = self.testing
+            if events is not None and NIN_BALLOONSHOW <= lp <= NIN_BALLOONUSERCLICK:
+                events.append(lp)
             if lp in (WM_LBUTTONUP, NIN_BALLOONUSERCLICK, NIN_KEYSELECT):
                 self.open()
             elif lp == WM_RBUTTONUP:
@@ -396,6 +512,7 @@ class Desktop:
                 dispatch(ctypes.byref(msg))
         finally:
             self.stop.set()
+            self.wake.set()
             self.ready.set()
             if watcher:
                 watcher.join(1)
@@ -416,6 +533,7 @@ if os.name == "nt":
     WM_CLOSE, WM_LBUTTONUP, WM_RBUTTONUP = 0x10, 0x202, 0x205
     CALLBACK, REFRESH = 0x8001, 0x8002
     NIN_KEYSELECT, NIN_BALLOONUSERCLICK = 0x401, 0x405
+    NIN_BALLOONSHOW, NIN_BALLOONHIDE, NIN_BALLOONTIMEOUT = 0x402, 0x403, 0x404
     NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
     NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 16
     WndProc = ctypes.WINFUNCTYPE(w.LPARAM, w.HWND, w.UINT, w.WPARAM, w.LPARAM)

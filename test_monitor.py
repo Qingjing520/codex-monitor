@@ -29,6 +29,23 @@ class MonitorTests(unittest.TestCase):
         self.path.parent.mkdir()
         self.data = [dict(type="session_meta", payload={"id": self.tid})]
 
+    def test_collaboration_is_opt_in_and_follows_claim_lifetime(self):
+        active = self.root / "project" / "Collaboration" / "active"
+        active.mkdir(parents=True)
+        record = active / "task-example.json"
+        data = dict(owner="CLI", task="example", start="2026-01-01", paths=["example.py"])
+        record.write_text(json.dumps(data), encoding="utf-8")
+        warnings = []
+        with patch.object(monitor, "BASE", self.root):
+            self.assertEqual(monitor.claims(warnings), [])
+            config = self.root / "projects.json"
+            config.write_text(json.dumps([str(active.parent.parent)]), encoding="utf-8")
+            claims = monitor.claims(warnings)
+            self.assertEqual([c["task"] for c in claims], ["example"])
+            record.unlink()
+            self.assertEqual(monitor.claims(warnings), [])
+            self.assertEqual(warnings, [])
+
     def message(self, kind, text):
         item = dict(type=kind, content=[dict(type="text", text=text)])
         self.data.append(
@@ -300,6 +317,68 @@ class MonitorTests(unittest.TestCase):
             self.path.write_bytes(self.raw())
             self.assertFalse(check()["canExpire"])
             self.assertEqual(check()["tools"], 1)
+
+    def test_recent_retry_history_does_not_duplicate_or_drive_status(self):
+        self.create_session()
+        self.event("task_complete")
+        self.path.write_bytes(self.raw())
+        db = sqlite3.connect(self.root / "logs_1.sqlite")
+        self.addCleanup(db.close)
+        now = 1767225700
+        db.execute(
+            "insert into logs values(1,?,?,0,null,'codex_core::responses_retry','WARN',?)",
+            (self.tid, now - 10, 'private ' + 'x' * 1000 + ' error_kind="stream"'),
+        )
+        db.commit()
+        with (
+            patch.object(monitor, "stores", return_value={self.store: self.root}),
+            patch.object(monitor, "processes", return_value={}),
+            patch.object(monitor, "TICKET_DIR", self.root),
+            patch.object(monitor.time, "time", return_value=now),
+        ):
+            def read():
+                return monitor.snapshot()["rows"][0]
+            first = read()
+            self.assertEqual(first["retry"], [(now - 10, "流式响应异常")])
+            self.assertNotIn("private", repr(first["retry"]))
+            self.assertEqual(read()["retry"], first["retry"])
+            db.execute("delete from logs")
+            db.commit()
+            recovered = read()
+            self.assertEqual(recovered["retry"], first["retry"])
+            self.assertNotEqual(recovered["status"], "retry")
+            self.assertEqual(self.power_result(), "done")
+        with (
+            patch.object(monitor, "stores", return_value={self.store: self.root}),
+            patch.object(monitor, "processes", return_value={}),
+            patch.object(monitor, "TICKET_DIR", self.root),
+            patch.object(monitor.time, "time", return_value=now + 86400),
+        ):
+            self.assertEqual(read()["retry"], [])
+
+    def test_power_rechecks_replaced_log_even_without_dashboard_poll(self):
+        self.create_session()
+        self.event("task_complete")
+        self.path.write_bytes(self.raw())
+        db = sqlite3.connect(self.root / "logs_1.sqlite")
+        self.addCleanup(db.close)
+        with patch.object(monitor.time, "time", return_value=1767225605):
+            db.execute(
+                "insert into logs values(1,?,1767225602,0,NULL,'ordinary','WARN','')",
+                (self.tid,),
+            )
+            db.commit()
+            self.assertEqual(self.power_result(), "done")
+            db.execute("delete from logs")
+            db.execute(
+                "insert into logs values(1,?,1767225602,0,NULL,'codex_core::responses_retry','WARN','http_status_code=503')",
+                (self.tid,),
+            )
+            db.commit()
+            self.assertEqual(self.power_result(), "waiting")
+            db.execute("update logs set target='ordinary',feedback_log_body=''")
+            db.commit()
+            self.assertEqual(self.power_result(), "done")
 
     def test_same_second_retry_order_and_late_failure_log(self):
         self.create_session()

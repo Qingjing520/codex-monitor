@@ -176,6 +176,40 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(report["channels"]["app"]["summary"]["day"]["total"], 20)
         self.assertEqual(report["channels"]["other"]["summary"]["day"]["total"], 5)
 
+    def test_fork_inherits_tui_but_uses_desktop_build(self):
+        expected, origins, versions = {}, {}, {}
+        def add(client, channel, build="0.180.0-alpha.5.1", fork=False, source="vscode"):
+            tid = str(uuid.uuid4())
+            meta = event("session_meta", age=100, id=tid, source=source,
+                         originator=client, cli_version=build)
+            if fork:
+                meta["payload"]["forked_from_id"] = str(uuid.uuid4())
+            key, _ = self.session(counter(15, 15), tid=tid, source=source, meta=meta)
+            origins[key] = client
+            expected[key] = channel
+            versions[tid] = build
+            return tid
+
+        add("Codex Desktop", "app")
+        parent = add("codex-tui", "app", fork=True)
+        add("codex-tui", "cli")  # No fork evidence.
+        add("codex-tui", "cli", source="cli", fork=True)
+        add("codex-tui", "cli", build="0.178.0", fork=True)
+        add("Codex Desktop", "app", build="0.179.0")
+        add("codex_vscode", "ide", build="0.179.0")
+        add("codex-tui", "cli", build="0.179.0", fork=True)  # Ambiguous build.
+        agent = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+        self.session(counter(10, 10), source=json.dumps(agent))
+        with closing(sqlite3.connect(self.base / "one" / "state_1.sqlite")) as db:
+            db.execute("alter table threads add column cli_version text")
+            db.executemany("update threads set cli_version=? where id=?",
+                           [(build, tid) for tid, build in versions.items()])
+            db.commit()
+        report = self.assert_client_channels(expected, origins)
+        self.assertEqual(report["channels"]["app"]["trend"]["1"][-1]["total"], 55)
+        self.assertEqual(report["channels"]["cli"]["trend"]["1"][-1]["total"], 60)
+        self.assertEqual(report["trend"]["1"][-1]["total"], 130)
+
     def test_history_for_legacy_thread_but_not_header_only_subagent(self):
         for source in ("vscode", "subagent"):
             tid = str(uuid.uuid4())
@@ -378,7 +412,7 @@ class UsageTests(unittest.TestCase):
         )
         report = monitor.usage_snapshot(NOW)
         trend = report["trend"]
-        self.assertEqual(set(trend), {"1", "6", "24", "7d"})
+        self.assertEqual(set(trend), {"15m", "1", "6", "24", "7d"})
         for hours, expected in (("1", 40), ("6", 60), ("24", 80)):
             bars = trend[hours]
             self.assertEqual(len(bars), 36)
@@ -390,6 +424,26 @@ class UsageTests(unittest.TestCase):
                 b["total"] for b in monitor.usage_snapshot(NOW + DAY + 1)["trend"]["24"]
             )
         )
+
+    def test_live_window_and_latest_event_follow_incremental_updates(self):
+        _, path = self.session(
+            counter(5, 5, 900), counter(15, 10, 899), counter(35, 20, 30),
+            counter(75, 40, 1), counter(75, 40), source="app",
+        )
+        self.session(counter(5, 5, 3), counter(10, 5, -1))
+        report = monitor.usage_snapshot(NOW)
+        self.assertEqual(report["latest"], {"at": NOW - 1, "total": 40})
+        self.assertEqual(report["channels"]["cli"]["latest"], {"at": NOW - 3, "total": 5})
+        self.assertIsNone(report["channels"]["ide"]["latest"])
+        bars = report["channels"]["app"]["trend"]["15m"]
+        self.assertEqual(len(bars), 30)
+        self.assertEqual([b["total"] for b in bars], [10] + [0] * 27 + [20, 40])
+        with path.open("ab") as f:
+            f.write(encode(counter(105, 30, -2)))
+        new = monitor.usage_snapshot(NOW + 2)
+        self.assertEqual(new["latest"], {"at": NOW + 2, "total": 30})
+        self.assertEqual(new["trend"]["15m"][-1]["total"], 80)
+        self.assertEqual(new["channels"]["app"]["trend"]["15m"][-1]["total"], 70)
 
     def test_calendar_week_uses_local_midnights_and_partial_today(self):
         today = datetime(2027, 1, 3)

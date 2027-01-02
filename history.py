@@ -3,12 +3,26 @@
 import io
 import re
 import json
+import sys
+import threading
+import time
+from collections import OrderedDict
 from pathlib import Path
 from datetime import datetime
 from contextlib import ExitStack
 
 PAGE_SIZE = 30
 MAX_LINE = 24 * 1024 * 1024
+BUFFER = 256 * 1024
+# Skip only recognized non-display events in the standard compact encoding.
+# Unknown layouts still follow the full JSON parser below.
+NON_DISPLAY = re.compile(
+    rb'^\{"timestamp":"[^"\\]*",(?:"ordinal":\d+,)?"type":"event_msg","payload":\{"type":"'
+    rb"(?:token_count|task_started|task_complete|exec_command_end|exec_command_begin|"
+    rb"item_started|agent_reasoning|agent_message_delta|"
+    rb'item_completed",(?:"thread_id":"[^"\\]*","turn_id":"[^"\\]*",)?'
+    rb'"item":\{"type":"(?:Reasoning|CommandExecution|FileChange|McpToolCall))"'
+)
 KEYS = re.compile(
     r"""(?i)(\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|password|passwd|secret|authorization|OPENAI_API_KEY)["']?\s*[:=]\s*["']?(?:Bearer\s+)?)[^\s"',;]+"""
 )
@@ -52,23 +66,31 @@ def visible(item):
         return role, phase == "commentary", sanitize(text)
 
 
-def read_log(fp, tid):
+def read_log(fp, tid, *, is_agent=None, pulse=None):
     # For old logs, fall back to explicit display events only, never response_item.
     primary, legacy = [], []
     checked = False
     skipped = 0
     seen = set()
+    scanned = 0
     while True:
         line = fp.readline(MAX_LINE + 1)
         if not line:
             break
+        scanned += len(line)
+        if pulse and scanned >= 2 * 1024 * 1024:
+            scanned = 0
+            pulse()
         if len(line) > MAX_LINE:
             if b'"event_msg"' in line[:200]:
                 skipped += 1
             while line and not line.endswith(b"\n"):
                 line = fp.readline(MAX_LINE + 1)
             continue
-        if checked and b'"event_msg"' not in line[:220]:
+        if checked and (
+            b'"event_msg"' not in line[:220]
+            or (NON_DISPLAY.match(line, 0, 480) and line[-4:].rstrip().endswith(b"}}"))
+        ):
             continue
         try:
             record = json.loads(line)
@@ -84,6 +106,8 @@ def read_log(fp, tid):
         if not checked:
             if record.get("type") != "session_meta" or payload.get("id") != tid:
                 raise HistoryError("会话记录与所选 ID 不一致，已停止读取。")
+            if is_agent and is_agent(payload):
+                return None, 0
             checked = True
             continue
         if record.get("type") != "event_msg":
@@ -124,7 +148,7 @@ def read_log(fp, tid):
             continue
         try:
             ts = int(datetime.fromisoformat(record["timestamp"]).timestamp())
-        except (KeyError, ValueError, TypeError, OverflowError):
+        except (KeyError, ValueError, TypeError, OverflowError, OSError):
             ts = None
         log.append(dict(role=role, text=text, progress=progress, ts=ts))
     if not checked:
@@ -151,8 +175,12 @@ def read_all(root, tid, stored):
         path = rollout_path(root, tid, stored)
     except ValueError as exc:
         raise HistoryError("未能核对会话文件路径。") from exc
+    return read_file(path, tid)
+
+
+def read_file(path, tid, **options):
     with ExitStack() as stack:
-        fp = stack.enter_context(path.open("rb"))
+        fp = stack.enter_context(path.open("rb", buffering=BUFFER))
         if path.suffix == ".zst":
             try:
                 import zstandard
@@ -163,30 +191,110 @@ def read_all(root, tid, stored):
                     fp, read_across_frames=True
                 )
                 rows, skipped = read_log(
-                    stack.enter_context(io.BufferedReader(reader)), tid
+                    stack.enter_context(io.BufferedReader(reader, buffer_size=BUFFER)),
+                    tid,
+                    **options,
                 )
             except zstandard.ZstdError:
                 raise HistoryError("压缩历史文件暂时无法读取。")
         else:
-            rows, skipped = read_log(fp, tid)
+            rows, skipped = read_log(fp, tid, **options)
     return rows, skipped
 
 
-def find(root, tid, stored, query):
-    rows, skipped = read_all(root, tid, stored)
+def find(rows, query):
     count = 0
-    for row in rows:
-        text = row["text"]
-        pos = text.casefold().find(query)
+    for row, folded in rows:
+        pos = folded.find(query)
         if pos < 0:
             continue
         count += 1
-        start = max(0, pos - 50)
-        end = pos + len(query) + 80
-        excerpt = (
-            ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+        text = row["text"]
+        last = pos
+    if not count:
+        return None
+    start = max(0, last - 50)
+    end = last + len(query) + 80
+    excerpt = (
+        ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+    )
+    return dict(count=count, excerpt=excerpt)
+
+
+class SearchCache:
+    """Bounded, memory-only snapshots. Never store queries, raw events or tool output."""
+
+    def __init__(self, budget=32 * 1024 * 1024, ttl=600):
+        self.budget, self.ttl = budget, ttl
+        self.entries = OrderedDict()
+        self.size = 0
+        self.lock = threading.Lock()
+
+    def _drop(self, key):
+        self.size -= self.entries.pop(key)[1]
+
+    def clear(self):
+        """Drop the in-memory index without invalidating readers' local references."""
+        with self.lock:
+            size = self.size
+            self.entries.clear()
+            self.size = 0
+            return size
+
+    def expire(self, *, forget=None):
+        with self.lock:
+            cutoff = time.monotonic() - self.ttl
+            while self.entries and next(iter(self.entries.values()))[0] <= cutoff:
+                self._drop(next(iter(self.entries)))
+            if forget:
+                for key in list(self.entries):
+                    if key[0] == forget:
+                        self._drop(key)
+
+    @staticmethod
+    def revision(path):
+        s = path.stat()
+        return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+    def get(self, path, tid, is_agent, pulse=None, *, protect_since=None):
+        key = (tid, path)
+        rev = self.revision(path)
+        with self.lock:
+            now = time.monotonic()
+            if key in self.entries:
+                used, size, old, rows, skipped = self.entries[key]
+                if old == rev and now - used < self.ttl:
+                    self.entries.move_to_end(key)
+                    self.entries[key] = now, size, old, rows, skipped
+                    return rows, skipped
+                self._drop(key)
+        # Never hold the cache lock during I/O or while sending progress.
+        raw, skipped = read_file(path, tid, is_agent=is_agent, pulse=pulse)
+        rows = None if raw is None else tuple((r, r["text"].casefold()) for r in raw)
+        size = (
+            1024
+            + 4 * len(str(path))
+            + sum(
+                384 + sys.getsizeof(r["text"]) + sys.getsizeof(folded)
+                for r, folded in rows or ()
+            )
         )
-    return (dict(count=count, excerpt=excerpt) if count else None), skipped
+        if size <= self.budget and self.revision(path) == rev:
+            with self.lock:
+                if key in self.entries:
+                    self._drop(key)
+                while self.size + size > self.budget:
+                    # A large sequential scan must not evict the entire hot set
+                    # with older conversations before the next search begins.
+                    if (
+                        protect_since is not None
+                        and next(iter(self.entries.values()))[0] >= protect_since
+                    ):
+                        return rows, skipped
+                    self._drop(next(iter(self.entries)))
+                self.entries[key] = time.monotonic(), size, rev, rows, skipped
+                self.size += size
+        return rows, skipped
 
 
 def markdown(root, tid, stored):
@@ -212,22 +320,25 @@ def markdown(root, tid, stored):
     return dict(markdown="\n\n".join(parts) + "\n", skipped=skipped, total=len(rows))
 
 
-def load_page(root, tid, stored, params):
+def load_page(root, tid, stored, params, *, cached=None):
     query = params.get("query", "").strip().casefold()
     before = params.get("before", "")
     if len(query) > 256 or (before and not re.fullmatch(r"[0-9]{1,10}", before)):
         raise HistoryError("检索参数无效。")
-    rows, skipped = read_all(root, tid, stored)
-    for no, msg in enumerate(rows):
-        msg["no"] = no
+    if cached is None:
+        raw, skipped = read_all(root, tid, stored)
+        rows = [(m, m["text"].casefold() if query else "") for m in raw]
+    else:
+        rows, skipped = cached
     matches = [
-        m
-        for m in rows
+        no
+        for no, (m, folded) in enumerate(rows)
         if (params.get("progress") != "hide" or not m["progress"])
-        and (not query or query in m["text"].casefold())
+        and (not query or query in folded)
     ]
-    available = [m for m in matches if not before or m["no"] < int(before)]
-    page = available[-PAGE_SIZE:]
+    cutoff = int(before) if before else len(rows)
+    available = [no for no in matches if no < cutoff]
+    page = [dict(rows[no][0], no=no) for no in available[-PAGE_SIZE:]]
     return dict(
         messages=page,
         more=len(available) > len(page),

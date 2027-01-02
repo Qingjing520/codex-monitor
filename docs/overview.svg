@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="596" viewBox="0 0 1120 596" role="img" aria-labelledby="title">
+<title id="title">会话概览 · 模拟数据</title>
+<style>
+text {font-family:"Segoe UI","Microsoft YaHei","Noto Sans CJK SC",sans-serif;font-variant-numeric:tabular-nums;fill:#172540}
+.bg {fill:#eff3fa} .card {fill:white;stroke:#dbe3ef} .muted {fill:#52647d} .line {fill:#e5ebf4}
+.blue {fill:#355cdb} .green {fill:#008462} .orange {fill:#b35906} .violet {fill:#7554c4} .bar {fill:#6385ee}
+@media(prefers-color-scheme:dark){
+text {fill:#f0f3fc} .bg {fill:#10141d} .card {fill:#1a2130;stroke:#303b50} .muted {fill:#b0bfd3} .line {fill:#303b50}
+.blue {fill:#93afff} .green {fill:#50d7b4} .orange {fill:#ffbb70} .violet {fill:#c0a6ff} .bar {fill:#7c9cf9}
+}
+</style>
+<rect x="0" y="0" width="1120" height="596" rx="20" class="bg" opacity="1"/>
+<text x="26" y="41" font-size="24" font-weight="700" class="" text-anchor="start">Codex Monitor</text>
+<text x="223" y="40" font-size="16" font-weight="500" class="muted" text-anchor="start">会话概览 · 模拟数据</text>
+<rect x="925" y="16" width="167" height="30" rx="15" class="green" opacity="0.1"/>
+<circle cx="941" cy="31" r="4" class="green"/>
+<text x="954" y="36" font-size="15" font-weight="600" class="green" text-anchor="start">本机监控中</text>
+<rect x="26" y="64" width="257" height="91" rx="13" class="card" opacity="1"/>
+<text x="46" y="95" font-size="17" font-weight="600" class="muted" text-anchor="start">主会话</text>
+<text x="45" y="137" font-size="32" font-weight="650" class="" text-anchor="start">12</text>
+<rect x="218" y="86" width="45" height="45" rx="13" class="blue" opacity="0.11"/>
+<path transform="translate(228 96)" d="M2 4H22V18H2Z M12 18V22 M8 22H16" fill="none" stroke="currentColor" class="icon" style="color:#6688ee" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="296" y="64" width="257" height="91" rx="13" class="card" opacity="1"/>
+<text x="316" y="95" font-size="17" font-weight="600" class="muted" text-anchor="start">进行中</text>
+<text x="315" y="137" font-size="32" font-weight="650" class="" text-anchor="start">3</text>
+<rect x="488" y="86" width="45" height="45" rx="13" class="green" opacity="0.11"/>
+<path transform="translate(498 96)" d="M1 12H7L11 2L15 22L19 12H23" fill="none" stroke="currentColor" class="icon" style="color:#1eb690" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="566" y="64" width="257" height="91" rx="13" class="card" opacity="1"/>
+<text x="586" y="95" font-size="17" font-weight="600" class="muted" text-anchor="start">需关注</text>
+<text x="585" y="137" font-size="32" font-weight="650" class="" text-anchor="start">1</text>
+<rect x="758" y="86" width="45" height="45" rx="13" class="orange" opacity="0.11"/>
+<path transform="translate(768 96)" d="M12 2L23 21H1Z M12 9V13 M12 17V17.5" fill="none" stroke="currentColor" class="icon" style="color:#ea983b" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="836" y="64" width="257" height="91" rx="13" class="card" opacity="1"/>
+<text x="856" y="95" font-size="17" font-weight="600" class="muted" text-anchor="start">24 小时重试</text>
+<text x="855" y="137" font-size="32" font-weight="650" class="" text-anchor="start">7</text>
+<rect x="1028" y="86" width="45" height="45" rx="13" class="violet" opacity="0.11"/>
+<path transform="translate(1038 96)" d="M3 3V10H10 M3 10A9 9 0 1 1 3 15" fill="none" stroke="currentColor" class="icon" style="color:#a078ed" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+<rect x="26" y="170" width="673" height="198" rx="13" class="card" opacity="1"/>
+<text x="47" y="204" font-size="19" font-weight="650" class="" text-anchor="start">Token 用量</text>
+<text x="676" y="204" font-size="15" font-weight="500" class="muted" text-anchor="end">近 7 天</text>
+<rect x="48" y="245" width="627" height="1" rx="0" class="line" opacity="1"/>
+<rect x="48" y="285" width="627" height="1" rx="0" class="line" opacity="1"/>
+<rect x="48" y="325" width="627" height="1" rx="0" class="line" opacity="1"/>
+<rect x="65" y="291" width="52" height="34" rx="5" class="bar" opacity="1"/>
+<text x="91" y="349" font-size="14" font-weight="500" class="muted" text-anchor="middle">一</text>
+<rect x="155" y="264" width="52" height="61" rx="5" class="bar" opacity="1"/>
+<text x="181" y="349" font-size="14" font-weight="500" class="muted" text-anchor="middle">二</text>
+<rect x="245" y="278" width="52" height="47" rx="5" class="bar" opacity="1"/>
+<text x="271" y="349" font-size="14" font-weight="500" class="muted" text-anchor="middle">三</text>
+<rect x="335" y="242" width="52" height="83" rx="5" class="bar" opacity="1"/>
+<text x="361" y="349" font-size="14" font-weight="500" class="muted" text-anchor="middle">四</text>
+<rect x="425" y="268" width="52" height="57" rx="5" class="bar" opacity="1"/>
+<text x="451" y="349" font-size="14" font-weight="500" class="muted" text-anchor="middle">五</text>
+<rect x="515" y="226" width="52" height="99" rx="5" class="bar" opacity="1"/>
+<text x="541" y="349" font-size="14" font-weight="500" class="muted" text-anchor="middle">六</text>
+<rect x="605" y="251" width="52" height="74" rx="5" class="blue" opacity="1"/>
+<text x="631" y="349" font-size="14" font-weight="500" class="muted" text-anchor="middle">日</text>
+<rect x="714" y="170" width="380" height="198" rx="13" class="card" opacity="1"/>
+<text x="735" y="204" font-size="19" font-weight="650" class="" text-anchor="start">系统资源</text>
+<text x="736" y="238" font-size="15" font-weight="600" class="muted" text-anchor="start">CPU</text>
+<rect x="806" y="229" width="201" height="8" rx="4" class="line" opacity="1"/>
+<rect x="806" y="229" width="84" height="8" rx="4" class="bar" opacity="1"/>
+<text x="1070" y="238" font-size="15" font-weight="600" class="" text-anchor="end">42%</text>
+<text x="736" y="272" font-size="15" font-weight="600" class="muted" text-anchor="start">内存</text>
+<rect x="806" y="263" width="201" height="8" rx="4" class="line" opacity="1"/>
+<rect x="806" y="263" width="137" height="8" rx="4" class="violet" opacity="1"/>
+<text x="1070" y="272" font-size="15" font-weight="600" class="" text-anchor="end">68%</text>
+<text x="736" y="306" font-size="15" font-weight="600" class="muted" text-anchor="start">GPU</text>
+<rect x="806" y="297" width="201" height="8" rx="4" class="line" opacity="1"/>
+<rect x="806" y="297" width="72" height="8" rx="4" class="green" opacity="1"/>
+<text x="1070" y="306" font-size="15" font-weight="600" class="" text-anchor="end">36%</text>
+<text x="736" y="340" font-size="15" font-weight="600" class="muted" text-anchor="start">显存</text>
+<rect x="806" y="331" width="201" height="8" rx="4" class="line" opacity="1"/>
+<rect x="806" y="331" width="105" height="8" rx="4" class="blue" opacity="1"/>
+<text x="1070" y="340" font-size="15" font-weight="600" class="" text-anchor="end">52%</text>
+<rect x="26" y="383" width="1068" height="190" rx="13" class="card" opacity="1"/>
+<text x="48" y="414" font-size="15" font-weight="600" class="muted" text-anchor="start">会话</text>
+<text x="440" y="414" font-size="15" font-weight="600" class="muted" text-anchor="start">状态</text>
+<text x="659" y="414" font-size="15" font-weight="600" class="muted" text-anchor="start">来源</text>
+<text x="807" y="414" font-size="15" font-weight="600" class="muted" text-anchor="start">Token</text>
+<text x="1068" y="414" font-size="15" font-weight="600" class="muted" text-anchor="end">最近活动</text>
+<rect x="47" y="425" width="1025" height="1" rx="0" class="line" opacity="1"/>
+<text x="48" y="456" font-size="17" font-weight="600" class="" text-anchor="start">重构数据导入流程</text>
+<rect x="436" y="434" width="147" height="30" rx="15" class="blue" opacity="0.1"/>
+<circle cx="452" cy="449" r="4" class="blue"/>
+<text x="465" y="454" font-size="15" font-weight="600" class="blue" text-anchor="start">工具运行中</text>
+<text x="659" y="456" font-size="16" font-weight="500" class="" text-anchor="start">CLI</text>
+<text x="807" y="456" font-size="16" font-weight="600" class="" text-anchor="start">124,610</text>
+<text x="1068" y="456" font-size="15" font-weight="500" class="muted" text-anchor="end">12 秒前</text>
+<rect x="47" y="473" width="1025" height="1" rx="0" class="line" opacity="1"/>
+<text x="48" y="504" font-size="17" font-weight="600" class="" text-anchor="start">更新项目文档</text>
+<rect x="436" y="482" width="147" height="30" rx="15" class="green" opacity="0.1"/>
+<circle cx="452" cy="497" r="4" class="green"/>
+<text x="465" y="502" font-size="15" font-weight="600" class="green" text-anchor="start">执行中</text>
+<text x="659" y="504" font-size="16" font-weight="500" class="" text-anchor="start">App</text>
+<text x="807" y="504" font-size="16" font-weight="600" class="" text-anchor="start">68,214</text>
+<text x="1068" y="504" font-size="15" font-weight="500" class="muted" text-anchor="end">35 秒前</text>
+<rect x="47" y="521" width="1025" height="1" rx="0" class="line" opacity="1"/>
+<text x="48" y="552" font-size="17" font-weight="600" class="" text-anchor="start">检查构建结果</text>
+<rect x="436" y="530" width="147" height="30" rx="15" class="orange" opacity="0.1"/>
+<circle cx="452" cy="545" r="4" class="orange"/>
+<text x="465" y="550" font-size="15" font-weight="600" class="orange" text-anchor="start">等待用户</text>
+<text x="659" y="552" font-size="16" font-weight="500" class="" text-anchor="start">IDE</text>
+<text x="807" y="552" font-size="16" font-weight="600" class="" text-anchor="start">36,980</text>
+<text x="1068" y="552" font-size="15" font-weight="500" class="muted" text-anchor="end">2 分钟前</text>
+</svg>

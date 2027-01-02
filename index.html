@@ -13,6 +13,9 @@
   --purple:#7542ca; --purple-soft:#f3edff;
   --primary:#305ada; --primary-text:#fff; --destructive:#b92438;
   --disabled:#778499; --grid:#eaf0f6; --chart-blue:#486ce6; --chart-orange:#ed9350; --chart-other:#98abcd;
+  --chart-timeout:#b97913; --chart-stream:#9155cc; --chart-connect:#be4061; --chart-dns:#378baf;
+  --chart-tls:#886555; --chart-limit:#d1538d; --chart-http:#497a7d; --chart-history:#737e92;
+  --chart-504:#c04835; --chart-500:#5140a5;
   --meter-blue:#7797f6; --meter-green:#12987c; --meter-mint:#49b7a0;
   --code-bg:#192640; --code-text:#f0f5ff; --highlight:#ffe595; --highlight-text:#3d330b;
   --scrim:#111e3e50; --shadow:0 2px 4px #14275004; --modal-shadow:0 22px 66px #17223930;
@@ -29,6 +32,9 @@
   --purple:#c0a4ff; --purple-soft:#342850;
   --primary:#a2bcff; --primary-text:#101933; --destructive:#b92438;
   --disabled:#858995; --grid:#2c2e34; --chart-blue:#809fff; --chart-orange:#f5aa68; --chart-other:#778198;
+  --chart-timeout:#eaca54; --chart-stream:#b289ff; --chart-connect:#ff7483; --chart-dns:#68bce7;
+  --chart-tls:#c59379; --chart-limit:#ef78bf; --chart-http:#5ca6a6; --chart-history:#a3afc2;
+  --chart-504:#f1704c; --chart-500:#7368e5;
   --meter-blue:#a4b9ff; --meter-green:#3ccea8; --meter-mint:#83e0c6;
   --code-bg:#090a0c; --code-text:#e5ebf7; --highlight:#ffda76; --highlight-text:#33240c;
   --scrim:#030407a8; --shadow:0 2px 4px #0001; --modal-shadow:0 22px 66px #0008;
@@ -66,7 +72,7 @@ small,.muted,footer{font-size:12px;color:var(--muted)}
 .panel{padding:20px;min-width:0}
 .legend{font-size:12px;color:var(--muted);gap:14px}
 .legend b{color:var(--text)}
-.legend i{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:2px}
+.legend i,#chartTip i{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:2px}
 .trendControls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
 .trendModes{display:flex;gap:2px;border-radius:10px;background:var(--inset);padding:3px;border:1px solid var(--line)}
 .trendModes button{background:transparent;color:var(--secondary);border:none;font-size:13px;padding:7px 12px;white-space:nowrap}
@@ -75,13 +81,20 @@ small,.muted,footer{font-size:12px;color:var(--muted)}
 #trendPanel{container-type:inline-size}
 #legend{flex-wrap:wrap;font-variant-numeric:tabular-nums}
 #legend span{white-space:nowrap}
+#legend.wide{order:3;flex-basis:100%;gap:6px 14px}
+#usageFreshness{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 12px;margin-top:12px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+#usageFreshness b{font-weight:600;color:var(--text)}
+#usageFreshness button{font-size:12px;padding:3px 6px}
+#usageFreshness[data-warning] #usageChecked{color:var(--chart-orange)}
 .trendPlot{display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 10px;position:relative;margin:19px 0 0;font-variant-numeric:tabular-nums}
 #scale{display:flex;flex-direction:column;justify-content:space-between;text-align:right;margin:-7px 0;color:var(--muted);font:12px/14px "Segoe UI",sans-serif}
 #axis{grid-column:2;flex-wrap:nowrap;gap:0}
 #axis.daily{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center}
 #axis.daily span:last-child{color:var(--accent-ink);font-weight:600}
 #chart.daily .bar{padding-inline:3cqw}
-#chart.daily .bar i{border-radius:5px 5px 0 0}
+#chart.daily .tokenStack{border-radius:5px 5px 0 0}
+.tokenStack{display:flex;flex-direction:column-reverse;min-height:2px;overflow:hidden;border-radius:4px 4px 0 0;pointer-events:none}
+#chart .tokenStack i{min-height:0;border-radius:0}
 #chart{display:flex;height:132px;background:repeating-linear-gradient(to top,var(--grid) 0 1px,transparent 1px 25%);border-top:1px solid var(--grid)}
 #chartNote{position:absolute;inset:0;display:grid;place-items:center;background:var(--surface);margin:0}
 .bar{display:flex;flex:1;min-width:0;flex-direction:column-reverse;align-items:stretch;background:transparent;cursor:crosshair;
@@ -142,6 +155,19 @@ tbody tr:hover{background:var(--hover)}
 .warm{color:var(--amber)}
 .end{padding:14px 20px;border-top:1px solid var(--line)}
 #warn{color:var(--amber)}
+#connectionIssue{background:var(--amber-soft);color:var(--amber);border-radius:12px;padding:12px 16px;margin:12px 0;gap:12px}
+#connectionIssue strong,#empty strong{display:block;margin-bottom:5px}
+#empty strong{color:var(--text);font-size:15px}
+#empty p{margin:4px 0 14px;line-height:1.65}
+#empty button+button{margin-left:8px}
+kbd{display:inline-block;background:var(--panel-soft);border:1px solid var(--border);border-bottom-width:2px;color:var(--secondary);border-radius:5px;padding:1px 5px;font:11px "Segoe UI",sans-serif}
+#openSearch kbd{margin-left:6px}
+#backupStatus[data-failed=true]{color:var(--amber);font-weight:600}
+#sync.off{color:var(--amber)}
+#refresh[aria-busy=true]{color:var(--accent-ink)}
+#settingsBox .keyGuide{margin-bottom:0}
+@media(max-width:700px){#openSearch kbd{display:none}#connectionIssue{flex-wrap:wrap}}
+
 footer{margin-top:20px;line-height:1.8}
 footer a{color:var(--secondary)}
 dialog{background:var(--surface);margin:0 0 0 auto;height:100%;max-height:100%;width:min(465px,100%);padding:25px;border:0;color:inherit;overflow:auto}
@@ -178,8 +204,8 @@ button.danger:hover{background:var(--red-soft);border-color:var(--red-edge)}
 button:disabled,button:disabled:hover{cursor:not-allowed;color:var(--disabled);background:var(--page);border-color:var(--line)}
 .rowActions{display:flex;gap:6px;align-items:center}
 #rows td:last-child{width:1%;padding-left:8px}
-#confirmBox,#powerDialog{margin:auto;max-height:92vh;width:min(455px,94vw);height:fit-content;border-radius:17px;padding:26px;box-shadow:var(--modal-shadow)}
-#confirmBox h2,#powerDialog h2{margin:0 0 14px;font-size:20px}
+#confirmBox,#powerDialog,#memoryDialog{margin:auto;max-height:92vh;width:min(455px,94vw);height:fit-content;border-radius:17px;padding:26px;box-shadow:var(--modal-shadow)}
+#confirmBox h2,#powerDialog h2,#memoryDialog h2{margin:0 0 14px;font-size:20px}
 .overviewHead,.powerTools{flex-wrap:wrap}
 #powerStart{display:inline-flex;align-items:center;gap:7px;font-size:13px}
 #powerStart svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-width:1.8}
@@ -446,8 +472,13 @@ th[aria-sort] .sortHeading,.sortHeading:hover{color:var(--accent-ink);font-weigh
 .workspaceDialog form{margin:18px 0}
 .workspaceDialog form input[type=search],#labelText{flex:1;width:100%}
 #labelColor{width:48px;height:36px;padding:3px;cursor:pointer}
-#results{max-height:55vh;overflow:auto}
-#results button{display:block;width:100%;text-align:left;line-height:1.65;overflow-wrap:anywhere;margin-top:10px}
+#searchBox[open]:has(#results:not(:empty)){height:min(74vh,760px);display:flex;flex-direction:column}
+#searchBox #searchForm{flex-wrap:nowrap;margin-bottom:12px}
+#searchForm input{min-width:0}
+#searchForm button{flex:none}
+#searchProgress{width:100%;height:5px;accent-color:var(--blue);margin:0 0 8px}
+#results{max-height:55vh;overflow:auto;overscroll-behavior:contain}
+#results button{display:block;width:100%;text-align:left;line-height:1.65;overflow-wrap:anywhere;margin-top:10px;content-visibility:auto;contain-intrinsic-size:auto 118px}
 #results small,#results span,#actionNote{display:block;margin-top:5px;overflow-wrap:anywhere}
 #results mark{background:var(--highlight);color:var(--highlight-text)}
 #batchNames{max-height:40vh;overflow:auto;white-space:pre-line;line-height:1.9}
@@ -467,8 +498,116 @@ th[aria-sort] .sortHeading,.sortHeading:hover{color:var(--accent-ink);font-weigh
 .incident small{display:block}
 #timeline{max-height:420px;overflow:auto}
 @media(max-width:650px){#healthPlot{gap:2px}#healthPlot button{font-size:10px}#healthPlot small{font-size:10px}.library{padding:10px}}
+#settingsBox{width:min(670px,94vw);max-height:90vh;padding:0;overflow:auto}
+#settingsBox section{padding:17px 24px;border-top:1px solid var(--line)}
+#settingsBox header{padding:18px 24px;background:var(--surface);position:sticky;top:0;z-index:2;border:none}
+#settingsBox h3{font-size:15px;margin:0 0 7px}
+#settingsBox p{font-size:13px;color:var(--secondary);line-height:1.65;margin:6px 0 10px;overflow-wrap:anywhere}
+#settingsBox .flex{gap:8px}
+#settingsBox button,#settingsBox select{padding:8px 12px}
+#settingsBox a{color:var(--accent-ink);font-weight:600}
+#settingsBox #maintenanceNote{color:var(--accent-ink);padding:0 24px 12px;margin:0}
+#backupHint{margin:10px 0;background:var(--accent-soft);color:var(--accent-ink);padding:12px 16px;border-radius:12px}
+#settingsBox #compatStatus[data-bad=true]{color:var(--warm)}
+@media(max-width:650px){#settingsBox section,#settingsBox header{padding:14px 16px} #controls button{padding:6px 9px}}
+/* Keep native selection, type-ahead and focus behavior on every platform. */
+select:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+@supports (appearance:base-select) and selector(::picker(select)){
+  select,select::picker(select){appearance:base-select}
+  select{align-items:center;gap:9px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  select:open{border-color:var(--hover-border);box-shadow:0 0 0 3px var(--accent-soft)}
+  select::picker-icon{content:"";width:6px;height:6px;flex:none;margin:-3px 3px 0 auto;border:solid var(--secondary);border-width:0 1.6px 1.6px 0;transform:rotate(45deg)}
+  select:open::picker-icon{transform:rotate(225deg);margin-top:3px;border-color:var(--blue)}
+  select::picker(select){
+    padding:5px;margin-block:5px;box-sizing:border-box;border:1px solid var(--border);
+    border-radius:12px;background:var(--surface);color:var(--text);font:inherit;
+    min-width:max(128px,anchor-size(width));max-width:min(420px,100vw - 24px);
+    max-height:min(370px,48dvh);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+    scrollbar-width:thin;scrollbar-color:var(--border) transparent;
+    box-shadow:0 6px 24px #172c551c,0 2px 5px #0a14200d;
+  }
+  :root[data-theme=dark] select::picker(select){box-shadow:0 8px 28px #0006}
+  select option{display:flex;align-items:center;gap:10px;min-height:34px;padding:7px 10px;
+    border-radius:7px;cursor:pointer;color:var(--text);font:inherit;line-height:1.5;
+    background:transparent;white-space:normal;overflow-wrap:anywhere}
+  select option+option{margin-block-start:2px}
+  select option::checkmark{content:"";order:1;flex:none;margin-inline-start:auto;
+    width:9px;height:5px;border:solid currentColor;border-width:0 0 2px 2px;
+    transform:translateY(-1px) rotate(-45deg);opacity:0}
+  select option:checked::checkmark{opacity:1}
+  select option:hover,select option:focus{background:var(--hover);color:var(--accent-ink)}
+  select option:checked{background:var(--accent-soft);color:var(--accent-ink);font-weight:600}
+  select option:focus-visible{outline:1px solid var(--hover-border);outline-offset:-1px}
+  #projects::picker(select){width:min(410px,100vw - 24px)}
+  #projects option{gap:11px;padding:8px 11px}
+  #projects svg{width:17px;height:17px;flex:none;color:var(--muted)}
+  #projects option:is(:checked,:hover,:focus) svg{color:var(--blue)}
+  .folderItem{min-width:0;display:grid;gap:2px;text-align:left}
+  .folderItem::before{content:attr(data-name);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .folderPath{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px;font-weight:400}
+  #projects option:is(:hover,:focus-visible) .folderPath{white-space:normal;overflow-wrap:anywhere}
+  #projects>button{display:contents}
+  #projects selectedcontent{min-width:0;display:flex;align-items:center;gap:7px}
+  #projects selectedcontent .folderPath{display:none}
+  #projects selectedcontent .folderItem::before{font-weight:400}
+}
+#memoryFoot{border-top:1px solid var(--line);padding-top:13px;margin-top:17px;gap:8px;flex-wrap:wrap}
+#memoryFoot small{font-variant-numeric:tabular-nums}
+#memoryOptimize{display:inline-flex;align-items:center;gap:7px;color:var(--accent-ink);background:var(--accent-soft);font-weight:600;border:1px solid transparent;padding:7px 11px;font-size:13px}
+#memoryOptimize:hover{border-color:var(--hover-border)}
+#memoryOptimize svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linejoin:round;stroke-linecap:round}
+
+#memoryDialog p{font-size:14px;line-height:1.65;color:var(--secondary);margin:12px 0}
+#memoryDialog .memoryPreview{border-radius:10px;background:var(--panel-soft);padding:14px 16px;font-size:14px}
+#memoryPreview{font-size:20px;font-variant-numeric:tabular-nums;color:var(--accent-ink)}
+#memoryDialog .flex{justify-content:flex-end;flex-wrap:wrap;margin-top:20px}
+#memoryDialog #memoryState{font-size:13px;border-radius:8px;padding:10px 12px;background:var(--amber-soft);color:var(--amber)}
+#memoryDialog #memoryState[data-tone=good]{background:var(--success-soft);color:var(--success)}
+#memoryDialog #memoryState[data-tone=busy]{background:var(--accent-soft);color:var(--accent-ink)}
+#memoryValues{gap:10px;flex-wrap:wrap;font-size:12px;color:var(--muted)}
+#memoryValues b{display:block;color:var(--text);font-size:14px;white-space:nowrap;margin-top:4px;font-variant-numeric:tabular-nums}
+#memoryDialog{width:min(548px,94vw);padding:22px 24px 0}
+#memoryModes{display:grid;grid-template-columns:repeat(3,1fr);margin:16px 0 0;padding:4px;border:none;border-radius:11px;background:var(--inset);gap:3px}
+#memoryModes label{position:relative;cursor:pointer}
+#memoryModes input{position:absolute;opacity:0;inset:0;width:100%;height:100%;margin:0}
+#memoryModes span{display:block;text-align:center;border-radius:8px;padding:8px;color:var(--secondary)}
+#memoryModes :checked+span{color:var(--accent-ink);background:var(--surface);box-shadow:var(--picker-shadow);font-weight:600}
+#memoryModes :focus-visible+span{outline:2px solid var(--blue)}
+#memoryModes :disabled+span{opacity:.65}
+#memoryDialog[data-mode="deep"] #memoryHint{color:var(--amber)}
+#memoryApps,#memoryRows{overflow:auto;max-height:min(210px,29vh);margin:8px 0;overscroll-behavior:contain}
+#memoryApps label,.memRow{display:flex;gap:10px;align-items:center;padding:10px 9px;border-bottom:1px solid var(--line);font-size:13px;font-variant-numeric:tabular-nums}
+#memoryApps label{cursor:pointer;border-radius:8px}
+#memoryApps label:hover{background:var(--hover)}
+#memoryApps label:has(:checked){background:var(--accent-soft)}
+#memoryApps input{accent-color:var(--blue);width:16px;height:16px}
+#memoryApps strong,.memRow strong{overflow-wrap:anywhere;flex:1;min-width:0;font-size:14px;letter-spacing:normal}
+#memoryDialog section div{margin:0}
+#memoryDialog section{padding:12px 14px}
+#memoryDialog #memoryRows{margin-block:6px}
+#memoryDialog #memoryApps{margin-top:6px}
+#memoryDialog #memoryApps:empty{margin-top:0}
+#lastMemory>summary{cursor:pointer;color:var(--secondary);font-size:13px;margin:12px 0}
+#lastMemory[open]>summary{display:none}
+#memoryApps strong small,.memRow strong small{display:block;font-weight:400;margin-top:2px}
+#memoryRank{border-top:1px solid var(--line);margin-top:17px;padding-top:12px}
+#memoryRank h3{margin:0;font-size:14px}
+#memoryRank .between{flex-wrap:wrap}
+#memoryRank small,#memorySmart small{line-height:1.55;font-size:12px}
+#memoryRank>small,#memoryTip{display:block;margin:5px 0}
+.memRow b{color:var(--success);text-align:right;min-width:78px}
+#memoryRows[data-direction=increased] b{color:var(--amber)}
+.memRow>span{font-size:12px;color:var(--secondary)}
+#memoryDialog>.flex{position:sticky;bottom:0;margin-top:12px;padding:14px 0 18px;background:var(--surface);border-top:1px solid var(--line)}
+@media(max-width:520px){
+ #memoryDialog{padding:17px 15px 0}
+ .memRow{display:grid;grid-template-columns:1fr auto;gap:3px}
+ .memRow b{grid-column:2;grid-row:1/3}
+ .memRow>span{grid-column:1}
+ #memoryModes span{padding:8px 4px;font-size:13px}
+}
 </style>
-<header><nav><div class="flex"><img src="/codex-monitor.png" width="32" height="32" alt=""><strong>Codex Monitor</strong><small>本地管理</small></div><div id="controls" class="flex" hidden><span id="sync">正在连接</span><button id="notice">开启通知</button><button id="pause">暂停刷新</button><button id="refresh">↻ 刷新</button></div>
+<header><nav><div class="flex"><img src="/codex-monitor.png" width="32" height="32" alt=""><strong>Codex Monitor</strong><small>本地管理</small></div><div id="controls" class="flex" hidden><span id="sync">正在连接</span><button id="notice">开启通知</button><button id="pause">暂停刷新</button><button id="refresh">↻ 刷新</button><button id="openSettings" aria-haspopup="dialog">⚙ 设置</button></div>
 <div id="themePicker">
   <div role="radiogroup" aria-label="界面模式">
     <label><input type="radio" name="theme" value="light"><span>
@@ -487,6 +626,23 @@ th[aria-sort] .sortHeading,.sortHeading:hover{color:var(--accent-ink);font-weigh
   <span id="themeStatus" class="srOnly" role="status"></span>
 </div>
 </nav></header>
+<dialog id="settingsBox" class="workspaceDialog" aria-labelledby="settingsTitle">
+<header class="between"><h2 id="settingsTitle">设置与维护</h2><button id="closeSettings">关闭</button></header>
+<section><div class="between"><h3>界面语言</h3><select id="language" aria-label="Language"><option value="zh">&#31616;&#20307;&#20013;&#25991;</option><option value="en">English</option></select></div>
+<p id="cadence"></p><p class="keyGuide"><kbd>/</kbd> 筛选会话　<kbd>Ctrl K</kbd> 全文搜索　<kbd>Esc</kbd> 关闭弹窗</p></section>
+<section><h3>设置与会话标记</h3>
+<p>自动备份至本机，保留最近两份。导出文件含会话标识、收藏、置顶、标签、确认记录和偏好。请妥善保管。</p>
+<div class="flex"><button id="exportSettings">导出配置</button><button id="importSettings">导入配置</button><button id="saveBackup">立即备份</button></div>
+<input id="settingsFile" type="file" accept=".json,application/json" hidden>
+<p id="backupStatus" role="status"></p><div class="flex"><button id="restoreBackup">恢复最近备份</button><button id="restorePrevious">恢复上一份</button></div></section>
+<section><h3>兼容性与诊断</h3><p id="compatStatus"></p>
+<p>报告仅含版本、数量、刷新间隔和兼容性信息，不含对话、路径、标签和密钥。</p>
+<button id="diagnostics">导出诊断报告</button></section>
+<section><h3>Codex Monitor <span id="buildVersion"></span></h3>
+<p>仅在点击时连接 GitHub。下载与安装均由你确认。请勿在关机计划运行时升级。</p>
+<div class="flex"><button id="checkUpdate">检查更新</button><a id="releasePage" target="_blank" rel="noopener noreferrer" hidden>前往 GitHub 查看新版 ↗</a></div>
+<p id="updateStatus" role="status"></p></section><p id="maintenanceNote" role="status"></p>
+</dialog>
 <dialog id="themeSchedule" aria-labelledby="scheduleTitle" aria-describedby="scheduleNote">
   <form id="scheduleForm">
     <h2 id="scheduleTitle">自动切换时间</h2>
@@ -506,11 +662,11 @@ th[aria-sort] .sortHeading,.sortHeading:hover{color:var(--accent-ink);font-weigh
 <div id="locked" class="panel" role="status">
 <h1 id="lockTitle">正在验证本机访问权限…</h1>
 <div id="lockInfo" hidden>
-<p>单击系统托盘的像素猫，或双击 <b>CodexMonitor.exe</b> 或桌面快捷方式，即可打开已授权的新标签页。</p>
+<p>单击系统托盘的像素猫，或双击 <b>CodexMonitor.exe</b> 或桌面快捷方式，即可重新授权并打开面板。</p>
 <small>源码版也可以在安装目录运行 <b>.\start.ps1</b>。</small>
 <small>出于隐私保护，直接输入网址无法查看会话。请勿分享启动链接。</small>
 </div></div>
-<main hidden><div class="between overviewHead"><div class="trendModes" role="group" aria-label="监控页面">
+<main hidden><div id="connectionIssue" class="between" role="status" hidden><div><strong>连接暂时中断</strong><span id="retryInfo"></span></div><button id="retryNow">立即重试</button></div><div id="backupHint" class="between" hidden><span id="hintText">本机有可恢复的设置备份。</span><button id="reviewBackup">查看备份</button></div><div class="between overviewHead"><div class="trendModes" role="group" aria-label="监控页面">
 <button id="dashboardTab" aria-controls="dashboard" aria-pressed="true">会话概览</button>
 <button id="networkTab" aria-controls="network" aria-pressed="false">网络健康</button></div>
 <div class="flex powerTools"><div class="muted" id="time"></div>
@@ -568,10 +724,18 @@ th[aria-sort] .sortHeading,.sortHeading:hover{color:var(--accent-ink);font-weigh
     <div id="axis" class="between muted" aria-hidden="true"></div>
     <p id="chartNote" class="muted" role="status" hidden></p>
   </div>
+  <div id="usageFreshness" hidden>
+    <span id="usageLatest"></span>
+    <button id="showAllUsage" class="plain" hidden>其他渠道有用量，查看全部</button>
+    <span id="usageChecked"></span>
+  </div>
   <div id="chartTip" role="tooltip" hidden></div>
 </section>
-<div class="panel"><div class="between"><h2>系统资源</h2><small id="procs"></small></div><div id="resources"></div></div></div>
-<div class="panel sessions"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="会话来源"><option value="">全部</option></select><input id="search" placeholder="会话、项目、标签或模型" aria-label="搜索会话、项目、标签或模型"><button id="openSearch" class="plain">全文搜索</button></div></div>
+<div class="panel"><div class="between"><h2>系统资源</h2><small id="procs"></small></div><div id="resources"></div>
+<div class="between" id="memoryFoot" hidden><small id="memoryCapacity"></small>
+<button id="memoryOptimize" aria-haspopup="dialog"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18a1 1 0 0 1 1 1v10H2V6a1 1 0 0 1 1-1ZM5 16v3m4-3v3m6-3v3m4-3v3M6 9v3m4-3v3m4-3v3m4-3v3"/></svg><span id="memoryLabel">内存优化</span></button></div>
+</div></div>
+<div class="panel sessions" id="sessionList"><div class="between tools"><div class="group" id="filters"></div><div class="flex"><select id="source" aria-label="会话来源"><option value="">全部</option></select><input id="search" type="search" aria-keyshortcuts="/" placeholder="会话、项目、标签或模型" aria-label="搜索会话、项目、标签或模型"><button id="clearFilters" class="plain" hidden>清除筛选</button><button id="openSearch" class="plain" aria-keyshortcuts="Control+k Meta+k">全文搜索<kbd>Ctrl K</kbd></button></div></div>
 <div class="between library"><div class="flex"><select id="projects" aria-label="项目目录"></select>
 <select id="sessionSort" aria-label="会话排序">
 <option value="activity-desc">最近活动 · 从新到旧</option>
@@ -585,20 +749,48 @@ th[aria-sort] .sortHeading,.sortHeading:hover{color:var(--accent-ink);font-weigh
 <th scope="col" class="tokenHeading"><button class="sortHeading" data-sort="tokens">Token 总计<span aria-hidden="true">↕</span></button></th>
 <th>重试 · 24h</th>
 <th scope="col"><button class="sortHeading" data-sort="activity">最近活动<span aria-hidden="true">↓</span></button></th>
-<th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden>没有匹配的会话</div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
-<details class="panel" style="margin-top:16px"><summary style="font-weight:600;cursor:pointer" id="collab"></summary><p class="muted">来自 Collaboration/active 的文件认领记录。意外中断后记录可能仍保留。</p><div id="claims"></div></details>
+<th>会话操作</th></tr></thead><tbody id="rows"></tbody></table></div><div id="empty" hidden><strong id="emptyTitle"></strong><p id="emptyHelp"></p><button id="emptyReset">查看全部会话</button><button id="emptySearch">搜索消息正文</button><button id="emptyCheck">查看诊断</button></div><div class="between end"><small id="count"></small><div class="flex"><button class="plain" id="prev">上一页</button><small id="page"></small><button class="plain" id="next">下一页</button></div></div></div>
+<details class="panel" hidden style="margin-top:16px"><summary style="font-weight:600;cursor:pointer" id="collab"></summary><p class="muted">来自 Collaboration/active 的文件认领记录。意外中断后记录可能仍保留。</p><div id="claims"></div></details>
 </div>
-<footer class="between"><span>每 5 秒读取本机记录 · 状态由日志推断 · 会话列表不含子代理 · 时间为本地时间 · <a href="/LICENSES.txt" target="_blank" rel="noopener">许可声明</a></span><button id="stop">停止监控服务</button></footer></main>
+<footer class="between"><span>自适应刷新 · 状态由日志推断 · 会话列表不含子代理 · 时间为本地时间 · <a href="/LICENSES.txt" target="_blank" rel="noopener">许可声明</a></span><button id="stop">停止监控服务</button></footer></main>
 <dialog id="searchBox" class="workspaceDialog" aria-labelledby="searchTitle">
 <div class="between"><h2 id="searchTitle">跨会话全文搜索</h2><button id="closeSearch">关闭</button></div>
-<form class="flex" id="searchForm"><input id="allText" type="search" maxlength="120" placeholder="在全部主会话中检索消息，含归档" autocomplete="off" required autofocus aria-label="全文关键词"><button id="searchGo">搜索</button></form>
+<form class="flex" id="searchForm"><input id="allText" type="search" maxlength="120" placeholder="在全部主会话中检索消息，含归档" autocomplete="off" required autofocus aria-label="全文关键词"><button id="searchGo">搜索</button><button type="button" id="searchCancel" hidden>停止</button></form>
+<progress id="searchProgress" aria-label="全文搜索进度" hidden></progress>
 <small id="searchStatus" role="status"></small><div id="results"></div></dialog>
-<dialog id="labelBox" class="workspaceDialog" aria-label="编辑标签"><h2>会话标签</h2><p>收藏、置顶和标签保存在当前浏览器。可在列表搜索标签名称。</p>
+<dialog id="labelBox" class="workspaceDialog" aria-label="编辑标签"><h2>会话标签</h2><p>收藏、置顶和标签保存在浏览器并备份到本机。可在列表搜索标签名称。</p>
 <div id="labelList"></div><form id="labelForm" class="flex"><input id="labelText" required maxlength="24" autocomplete="off" placeholder="标签名称" aria-label="标签名称"><input id="labelColor" type="color" value="#4775ed" aria-label="标签颜色"><button>添加或改色</button></form>
 <div class="between"><small id="labelInfo">点击标签可移除</small><button id="closeLabels">完成</button></div></dialog>
 <dialog id="batchBox" class="workspaceDialog" aria-labelledby="batchTitle"><h2 id="batchTitle"></h2>
 <section id="batchNames"></section><p id="batchStatus" role="status"></p>
 <div class="between"><button id="batchBack" autofocus>取消</button><button id="batchGo">确认</button></div></dialog>
+<dialog id="memoryDialog" aria-labelledby="memoryTitle" aria-describedby="memoryHint">
+<h2 id="memoryTitle">优化系统内存</h2>
+<div class="between memoryPreview"><span>当前可用内存</span><b id="memoryPreview"></b></div>
+<fieldset id="memoryModes" aria-label="优化范围">
+<label><input type="radio" name="memMode" value="light" checked><span>轻度</span></label>
+<label><input type="radio" name="memMode" value="smart"><span>智能</span></label>
+<label><input type="radio" name="memMode" value="deep"><span>深度</span></label>
+</fieldset>
+<p id="memoryHint"></p>
+<section id="memorySmart" hidden>
+<div class="between"><b>选择后台应用</b><button id="refreshApps" class="plain">刷新列表</button></div>
+<small id="memoryTip" role="status"></small>
+<div id="memoryApps"></div>
+</section>
+<details id="lastMemory" hidden><summary>查看上次优化结果</summary>
+<p id="memoryState" role="status" hidden></p>
+<div id="memoryValues" class="between" hidden><span>优化前可用<b id="memoryBefore"></b></span><span>优化后可用<b id="memoryAfter"></b></span><span>可用内存变化<b id="memoryDelta"></b></span></div>
+<section id="memoryRank" hidden>
+<div class="between"><h3>进程内存变化</h3><div class="trendModes">
+<button id="memoryDown" aria-pressed="true">减少</button><button id="memoryUp" aria-pressed="false">增加</button></div></div>
+<small id="memoryScope"></small>
+<div id="memoryRows"></div>
+<small>按工作集变化排序，最多显示前十项。共享内存可能重复计入，差值不能直接相加。</small>
+</section>
+</details>
+<div class="flex"><button id="memoryClose" autofocus>取消</button><button id="memoryGo" class="primary" disabled>确认优化</button></div>
+</dialog>
 <dialog id="powerDialog" aria-labelledby="powerHeading" aria-describedby="powerInfo powerHint">
 <h2 id="powerHeading">确认启用自动关机？</h2>
 <p>任务停止后开始倒计时。当前已空闲时，确认后会直接开始倒计时。</p>

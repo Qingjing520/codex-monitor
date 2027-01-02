@@ -21,9 +21,8 @@ FIELDS = (
 LABELS = ("total", "input", "output", "cached", "reasoning")
 ZERO = (0,) * len(FIELDS)
 WINDOWS = {"day": 86400, "week": 7 * 86400, "year": 365 * 86400}
-BAR_COUNT = 36
-# The three chart ranges use the same number of columns, oldest first.
-BAR_SECONDS = {str(h): h * 3600 // BAR_COUNT for h in (1, 6, 24)}
+# Period -> (number of columns, seconds per column), oldest first.
+BARS = {"15m": (30, 30), "1": (36, 100), "6": (36, 600), "24": (36, 2400)}
 MAX_RECORD = 256 * 1024
 
 
@@ -78,6 +77,7 @@ class Origin(NamedTuple):
     channel: str = "other"
     agent: bool = False
     parent: str | None = None
+    fork_build: str | None = None
 
 
 def origin(source, originator=None, parent=None):
@@ -114,13 +114,22 @@ def origin(source, originator=None, parent=None):
     return Origin(channel, agent, parent if agent and isinstance(parent, str) else None)
 
 
-def merge_origin(db, header):
-    """Prefer a verified rollout's explicit client. Fall back to the DB for old logs."""
+def merge_origin(db, header, desktop_builds=()):
+    """A desktop fork can retain the parent's terminal client in both records."""
+    channel = header.channel if header.channel != "other" else db.channel
+    if header.fork_build:
+        if db.channel in ("app", "ide"):
+            channel = db.channel
+        elif header.fork_build in desktop_builds:
+            channel = "app"
     return Origin(
-        header.channel if header.channel != "other" else db.channel,
+        channel,
         header.agent or db.agent,
         header.parent or db.parent,
     )
+
+
+observed_versions = set()
 
 
 def read_header(fp, tid):
@@ -130,11 +139,24 @@ def read_header(fp, tid):
     payload = meta.get("payload")
     if not isinstance(payload, dict) or payload.get("id") != tid:
         raise ValueError("Session does not match")
+    cli_version = payload.get("cli_version")
+    if isinstance(cli_version, str) and re.fullmatch(
+        r"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", cli_version
+    ):
+        observed_versions.add(cli_version)
     source = origin(
         payload.get("source"),
         payload.get("originator"),
         payload.get("parent_thread_id"),
     )
+    if (
+        payload.get("forked_from_id")
+        and payload.get("source") == "vscode"
+        and source.channel == "cli"
+        and isinstance(cli_version, str)
+        and 0 < len(cli_version) <= 64
+    ):
+        source = source._replace(fork_build=cli_version)
     created = None
     if payload.get("forked_from_id") or payload.get("parent_thread_id"):
         created = timestamp(payload.get("timestamp"))
@@ -322,7 +344,7 @@ class UsageIndex:
         self.cache[path] = (revision, checkpoint, series)
         return series
 
-    def report(self, records, resolve, now=None):
+    def report(self, records, resolve, now=None, *, desktop_builds=None):
         """records are trusted local DB tuples, never supplied by a browser."""
         rows = {}
         seen = set()
@@ -352,7 +374,7 @@ class UsageIndex:
             if usage is None and path is not None:
                 # A damaged tail can still leave a valid, identifiable header.
                 header = file_origin(path, tid)
-            source = merge_origin(db_origin, header)
+            source = merge_origin(db_origin, header, (desktop_builds or {}).get(store, ()))
             if not source.agent:
                 rows[store + "/" + tid] = dict(
                     channel=source.channel,
@@ -388,8 +410,8 @@ class UsageIndex:
 def summarize(records, now):
     summary = {name: dict(public(ZERO), agent=0) for name in WINDOWS}
     trend = {
-        hours: [dict(public(ZERO), agent=0) for _ in range(BAR_COUNT)]
-        for hours in BAR_SECONDS
+        period: [dict(public(ZERO), agent=0) for _ in range(count)]
+        for period, (count, _) in BARS.items()
     }
     # Calendar days (including today) differ from a rolling 168-hour sum.
     # Resolve each local midnight separately, including across DST changes.
@@ -399,6 +421,7 @@ def summarize(records, now):
     starts = [int((midnight - timedelta(days=i)).timestamp()) for i in range(6, -1, -1)]
     daily = [dict(public(ZERO), agent=0, start=t) for t in starts]
     trend["7d"] = daily
+    latest = None
     agents = archived = missing = partial = 0
     for _, stats, source, archive, incomplete in records:
         agent = source.agent
@@ -412,6 +435,8 @@ def summarize(records, now):
             age = now - at
             if age < 0 or age >= WINDOWS["year"]:
                 continue
+            if latest is None or at > latest[0]:
+                latest = (at, values[0])
             for name, duration in WINDOWS.items():
                 if age >= duration:
                     continue
@@ -420,12 +445,13 @@ def summarize(records, now):
                 add_usage(daily[bisect_right(starts, at) - 1], values, agent)
             if age < WINDOWS["day"]:
                 # Right-closed intervals (start, end] match the rolling totals.
-                for hours, step in BAR_SECONDS.items():
+                for period, (count, step) in BARS.items():
                     offset = int(age // step)
-                    if offset < BAR_COUNT:
-                        add_usage(trend[hours][-1 - offset], values, agent)
+                    if offset < count:
+                        add_usage(trend[period][-1 - offset], values, agent)
     return dict(
         now=int(now),
+        latest=dict(at=int(latest[0]), total=latest[1]) if latest else None,
         summary=summary,
         trend=trend,
         sessions=len(records),

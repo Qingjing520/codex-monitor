@@ -31,6 +31,8 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
 if ($LASTEXITCODE -ne 0) { throw '请使用 Python 3.11 或更高版本创建 .venv。' }
 & $python -I -m pip install --no-input --disable-pip-version-check -r $requirements
 if ($LASTEXITCODE -ne 0) { throw '依赖安装失败。请检查网络连接和 pip 配置。' }
+& $python -I -B (Join-Path $PSScriptRoot 'build_host.py')
+if ($LASTEXITCODE -ne 0) { throw 'WebView2 桌面组件构建失败，请检查 NuGet 网络或使用预编译的便携版。' }
 & (Join-Path $PSScriptRoot 'start.ps1') -Check
 
 if (-not $NoShortcut) {
