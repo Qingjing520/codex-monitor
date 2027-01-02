@@ -16,8 +16,8 @@ import sys
 import tempfile
 import zipfile
 
-ROOT = Path(__file__).resolve().parent
-VERSION = runpy.run_path(str(ROOT / "engineering.py"))["VERSION"]
+ROOT = Path(__file__).resolve().parents[1]
+VERSION = runpy.run_path(str(ROOT / "backend" / "engineering.py"))["VERSION"]
 PROGRAM = (
     "monitor.py",
     "desktop.py",
@@ -176,9 +176,16 @@ def build(output, thumbprint=None, tool=None, sdk=None):
         stage = Path(tmp)
         # Never collect a checkout, a home folder, or the user's installation.
         for name in PROGRAM + ASSETS:
-            shutil.copyfile(ROOT / name, stage / name)
+            folder = ""
+            if name in PROGRAM and name != "monitor.py":
+                folder = "backend"
+            elif name in ("app.js", "index.html"):
+                folder = "ui"
+            elif name.startswith("tray-"):
+                folder = "icons"
+            shutil.copyfile(ROOT / folder / name, stage / name)
         native = stage / "native"
-        runpy.run_path(str(ROOT / "build_host.py"))["compile_host"](native, sdk)
+        runpy.run_path(str(ROOT / "scripts" / "build_host.py"))["compile_host"](native, sdk)
         if thumbprint is not None:
             sign_windows(native / "CodexMonitor.Memory.exe", thumbprint, tool)
         licenses = stage / "LICENSES.txt"

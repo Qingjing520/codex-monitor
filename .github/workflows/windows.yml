@@ -24,16 +24,16 @@ jobs:
         with:
           node-version: '22'
       - name: Install verified build dependencies
-        run: 'python -m pip install --only-binary=:all: --require-hashes -r requirements-build.txt'
+        run: 'python -m pip install --only-binary=:all: --require-hashes -r scripts/requirements-build.txt'
       - name: Run isolated tests
         run: python -B -m unittest -v
       - name: Check dashboard scripts
         run: |
-          node --check app.js
+          node --check ui/app.js
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -B -c "import english, pathlib, subprocess; subprocess.run(['node','--check','-'],input=english.asset(pathlib.Path('app.js').read_bytes(),'/app.js'),check=True)"
+          python -B -c "from backend import english; import pathlib, subprocess; subprocess.run(['node','--check','-'],input=english.asset(pathlib.Path('ui/app.js').read_bytes(),'/app.js'),check=True)"
       - name: Build and smoke test unsigned portable application
-        run: python -I build_windows.py
+        run: python -I scripts/build_windows.py
       - name: Verify release candidates
         run: |
           foreach ($line in Get-Content dist/SHA256SUMS.txt) {

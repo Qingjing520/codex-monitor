@@ -191,6 +191,8 @@ class Host:
         with self.latest_lock:
             if self.latest and snapshot.get("reviewRevision", 0) < self.latest.get("reviewRevision", 0):
                 return
+            if self.latest and snapshot.get("scanNumber", 0) < self.latest.get("scanNumber", 0):
+                return
             self.latest = snapshot
         self.wake.set()
 

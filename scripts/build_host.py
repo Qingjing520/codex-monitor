@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import zipfile
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parents[1]
 VERSION = "1.0.4402.50"
 SHA256 = "ce932a5fc2e49a050839434eec3d31f8ff0b7cb8e2ffcc79cb541b256f4b1f2b"
 PACKAGE = f"https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/{VERSION}/microsoft.web.webview2.{VERSION}.nupkg"
@@ -20,7 +20,7 @@ def compile_memory(target):
     subprocess.run([
         str(compiler), "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
         "/codepage:65001", "/out:" + str(target / "CodexMonitor.Memory.exe"),
-        "/win32icon:" + str(ROOT / "codex-monitor.ico"), str(ROOT / "MemoryOptimizer.cs"),
+        "/win32icon:" + str(ROOT / "codex-monitor.ico"), str(ROOT / "windows" / "MemoryOptimizer.cs"),
     ], check=True)
 
 
@@ -47,7 +47,7 @@ def compile_host(target, sdk=None):
             "/codepage:65001", "/out:CodexMonitor.Desktop.exe",
             "/win32icon:" + str(ROOT / "codex-monitor.ico"),
             "/r:System.Windows.Forms.dll", "/r:System.Drawing.dll",
-            *["/r:" + name for name in refs], str(ROOT / "Desktop.cs"),
+            *["/r:" + name for name in refs], str(ROOT / "windows" / "Desktop.cs"),
         ], check=True, cwd=stage)
         compile_memory(target)
         for f in stage.iterdir():

@@ -73,11 +73,11 @@
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -I -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -I build_host.py
+.\.venv\Scripts\python.exe -I scripts/build_host.py
 .\.venv\Scripts\python.exe -I monitor.py
 ```
 
-服务只监听本机 `127.0.0.1:18763`。同一端口重复启动会唤回已有窗口。端口被占用时可指定 `--port 18764`，之后每次启动都使用相同端口。离线构建桌面组件可传入 `build_host.py --sdk <本地 nupkg 路径>`，版本和校验值见 `build_host.py`。
+服务只监听本机 `127.0.0.1:18763`。同一端口重复启动会唤回已有窗口。端口被占用时可指定 `--port 18764`，之后每次启动都使用相同端口。离线构建桌面组件可传入 `scripts/build_host.py --sdk <本地 nupkg 路径>`，版本和校验值见 `scripts/build_host.py`。
 
 ## 桌面窗口与迷你悬浮窗
 
@@ -99,7 +99,7 @@ python -m venv .venv
 - **本机恢复**　备份按本机账号和端口保存在 `%LOCALAPPDATA%\.codex-monitor` 下的 `settings-端口.json` 和 `settings-端口.previous.json`。浏览器与备份不一致时暂停覆盖，选择「恢复最近备份」「恢复上一份」或「立即备份」决定保留哪一份。清除浏览器数据不会删除本机备份。要彻底清除，请先退出服务，再清除网站数据和两份备份。
 - **兼容性**　显示已读取的会话头中最近的版本号、日志与会话库字段检查结果、暂不可读或未识别记录数。旧会话和正在写入的文件也可能触发提示。版本来自日志，无法据此确认当前安装版本。导出诊断报告只包含汇总计数、版本、平台和运行状态，不含消息、路径、标签、服务商名、会话标识或认证信息。
 - **更新**　只有点击「检查更新」时才向 GitHub 请求本项目最新正式版的公开元数据。发现新版后可自行前往发布页，程序不会自动下载或执行安装文件。升级前先检查关机计划。
-- **性能**　面板和托盘活跃时约每 5 秒刷新，空闲时约每 20 秒刷新。回到面板会立即刷新。日志库按新增记录更新活动时间，数据库轮换或截断后重新读取。归档、删除及关机核对独立执行，关机检查不受降频影响。
+- **性能**　Windows 监听各会话库 sessions 目录的文件变化，触发托盘、悬浮窗和前台面板提前刷新。短时间内的连续写入会合并。延迟从 Codex 写入本地日志开始计算。定时检查仍然保留，活跃时约每 5 秒一次、空闲时约每 20 秒一次。回到面板会立即刷新。日志库按新增记录更新活动时间，数据库轮换或截断后重新读取。归档、删除及关机核对独立执行，关机检查不受降频影响。
 
 ## Windows 托盘与后台通知
 
@@ -211,6 +211,10 @@ Windows 托盘可用时，点击“会话概览”右侧的 **自动关机**，�
 
 **如何卸载？** 先检查关机计划并导出需要的设置，退出 Monitor 后删除便携程序或独立的安装目录及其快捷方式。按需清除该站点的浏览器数据和 `%LOCALAPPDATA%\.codex-monitor` 内对应端口的文件。请保留 Codex 的 `.codex` 会话目录。
 
+## 源码导航
+
+[后端与监控](backend/) · [网页界面](ui/) · [Windows 桌面组件](windows/) · [托盘图标](icons/) · [自动化测试](tests/) · [构建脚本](scripts/)
+
 ## 测试
 
 ```powershell
@@ -225,9 +229,9 @@ Windows 托盘可用时，点击“会话概览”右侧的 **自动关机**，�
 
 ```powershell
 py -3.14 -m venv .build-venv
-.\.build-venv\Scripts\python.exe -I -m pip install --require-hashes --only-binary=:all: -r requirements-build.txt
+.\.build-venv\Scripts\python.exe -I -m pip install --require-hashes --only-binary=:all: -r scripts/requirements-build.txt
 .\.build-venv\Scripts\python.exe -B -m unittest
-.\.build-venv\Scripts\python.exe -I build_windows.py
+.\.build-venv\Scripts\python.exe -I scripts/build_windows.py
 ```
 
 产物位于 `dist`。发布时将 `CodexMonitor.exe`、`CodexMonitor-Windows-x64.zip` 和 `SHA256SUMS.txt` 作为同一正式版本的附件，保留文件名以便主页链接始终指向最新版。
@@ -239,7 +243,7 @@ Windows 工作流在拉取请求、main 推送、版本标签及手动运行时�
 本机可使用 Windows SDK 的 SignTool 和当前用户个人证书库中的有效代码签名证书。指定证书指纹后执行 SHA-256 签名、RFC 3161 时间戳和验签，任一步失败即停止。未指定指纹时生成未签名包。私钥仅由系统证书库管理。
 
 ```powershell
-.\.build-venv\Scripts\python.exe -I build_windows.py --sign-thumbprint <证书的40位指纹>
+.\.build-venv\Scripts\python.exe -I scripts/build_windows.py --sign-thumbprint <证书的40位指纹>
 ```
 
 ## 许可

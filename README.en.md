@@ -19,6 +19,7 @@
 
 The report compares available system memory and ranks up to ten working set decreases and increases among readable processes in scope, matching both PID and creation time. Shared pages can count multiple times. Other applications can change memory usage during sampling. The figures are not additive. Only the latest result stays in service memory. A full or partial run has a 30-second cooldown.
 
+- Windows watches session directories and batches file changes to refresh the tray, mini window and visible dashboard sooner. Detection starts once Codex writes local logs. Scheduled checks still run about every 5 seconds when active and 20 seconds when idle.
 - If three failed refreshes lock the panel, reopen it from the tray or launch the app again after the service recovers. A healthy window keeps its current page.
 - The browser and desktop share alert acknowledgments and reversals on the same local service. Other panels pick up changes on their next successful refresh. A new incident in the same session still raises an alert.
 - The mini panel reads today's token count separately. It can show the last value while scanning and a dash on failure. Task counts and shutdown status keep updating.
@@ -41,7 +42,7 @@ The report compares available system memory and ranks up to ten working set decr
 - Hiding or minimizing suspends the WebView when possible. After about five minutes, or earlier if suspension fails, Monitor releases it. Reopening reloads the page and may discard unsaved input. The mini panel, monitoring and pending shutdown plan remain active.
 - Use `--mini` for the floating window, `--silent` for background startup, `--show` to bypass hidden startup or `--browser` to use the browser once. The tray can make the browser the default. A saved mini panel may reappear on startup.
 - WebView2 uses separate site storage. An empty desktop profile can adopt a valid local backup on first use. Use Settings to transfer later changes. Keep the per-port window settings and WebView profile under `%LOCALAPPDATA%\.codex-monitor` private.
-- Source builds use Windows x64, .NET Framework 4.8 and the WebView2 Runtime. The build downloads a pinned, checksum-verified SDK from NuGet. For offline compilation pass `--sdk <local nupkg>` to `build_host.py` or `build_windows.py`.
+- Source builds use Windows x64, .NET Framework 4.8 and the WebView2 Runtime. The build downloads a pinned, checksum-verified SDK from NuGet. For offline compilation pass `--sdk <local nupkg>` to `scripts/build_host.py` or `scripts/build_windows.py`.
 
 ## Find a task or a conversation
 
@@ -101,7 +102,7 @@ Use Windows x64 and Python 3.11 or newer. In PowerShell, run `.\install.ps1` fro
 python -m venv .venv
 .\.venv\Scripts\python.exe -I -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -B -m unittest
-.\.venv\Scripts\python.exe -I build_host.py
+.\.venv\Scripts\python.exe -I scripts/build_host.py
 .\.venv\Scripts\python.exe -I monitor.py
 ```
 
@@ -111,12 +112,16 @@ Use a separate CPython 3.14 x64 environment. Dependencies are pinned with hashes
 
 ```powershell
 py -3.14 -m venv .build-venv
-.\.build-venv\Scripts\python.exe -I -m pip install --require-hashes --only-binary=:all: -r requirements-build.txt
+.\.build-venv\Scripts\python.exe -I -m pip install --require-hashes --only-binary=:all: -r scripts/requirements-build.txt
 .\.build-venv\Scripts\python.exe -B -m unittest
-.\.build-venv\Scripts\python.exe -I build_windows.py
+.\.build-venv\Scripts\python.exe -I scripts/build_windows.py
 ```
 
 The Windows workflow tests the app, checks both dashboard languages and verifies portable artifacts. It does not publish releases. Signing is optional and requires a valid code-signing certificate.
+
+## Repository guide
+
+[Monitoring backend](backend/) · [Dashboard](ui/) · [Windows desktop](windows/) · [Tray icons](icons/) · [Tests](tests/) · [Build scripts](scripts/)
 
 ## License
 

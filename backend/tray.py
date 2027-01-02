@@ -494,7 +494,7 @@ class Desktop:
             for key in ("idle", *BADGES):
                 filename = "codex-monitor.ico" if key == "idle" else f"tray-{key}.ico"
                 icon = load_image(
-                    None, str(self.assets / filename), 1, size, size, 0x10
+                    None, str((self.assets / "icons" if key != "idle" and (self.assets / "icons").is_dir() else self.assets) / filename), 1, size, size, 0x10
                 )
                 if not icon:
                     return

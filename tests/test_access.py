@@ -106,6 +106,42 @@ class AccessTests(unittest.TestCase):
     def unlock(self, code, **headers):
         return self.request("/api/unlock", **{"X-Monitor-Login": code, **headers})
 
+    def test_change_wait_is_private_and_bypasses_status_cache(self):
+        auth = {"X-Monitor-Token": self.server.access_token}
+        self.assertEqual(self.request("/api/changes")[0], 401)
+        self.assertEqual(self.request("/api/changes", **auth)[0], 400)
+        before = json.loads(self.request("/api/status", **auth)[1])
+        params = dict(auth, **{"X-Monitor-Revision": str(before["activityRevision"])})
+        self.server.desktop = Mock()
+        self.server.desktop.stop = threading.Event()
+        self.server.desktop.settings.return_value = {}
+        self.server.activity_changed()
+        self.server.desktop.wake.set.assert_called_once()
+        code, body, _ = self.request("/api/changes", **params)
+        self.assertEqual((code, body), (200, b""))
+        after = json.loads(self.request("/api/status", **auth)[1])
+        self.assertGreater(after["activityRevision"], before["activityRevision"])
+        self.assertGreater(after["scanNumber"], before["scanNumber"])
+        self.server.display_status()
+        self.assertEqual(self.snapshot.call_count, 2)
+
+    def test_open_file_wakes_watch_and_stops_cleanly(self):
+        path = m.TICKET_DIR.parent / "fixture.jsonl"
+        path.write_bytes(b"x")
+        stat = path.stat()
+        files = ((path, (stat.st_mtime_ns, stat.st_size)),)
+        with patch.object(m, "watched_files", files), patch.object(m, "stores", return_value={}):
+            with path.open("ab") as stream:
+                self.server.start_activity_watch()
+                stream.write(b"y")
+                stream.flush()
+                with self.server.activity:
+                    self.assertTrue(self.server.activity.wait_for(
+                        lambda: self.server.activity_revision > 0, timeout=2))
+                self.server.activity_stop.set()
+                self.server.activity_thread.join(2)
+                self.assertFalse(self.server.activity_thread.is_alive())
+
     def test_memory_requires_explicit_local_request(self):
         auth = {"X-Monitor-Token": self.server.access_token, "X-Monitor": "memory"}
         route, body = "/api/memory/optimize", b'{"action":"optimize","mode":"deep","targets":[]}'
@@ -477,9 +513,9 @@ class AccessTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn(b"MIT License", body)
             self.assertEqual(
-                self.request("/")[1], (m.ASSETS / "index.html").read_bytes()
+                self.request("/")[1], (m.ASSETS / "ui" / "index.html").read_bytes()
             )
-            self.assertEqual(self.request("/build_windows.py")[0], 404)
+            self.assertEqual(self.request("/scripts/build_windows.py")[0], 404)
 
     def test_public_pages_and_locked_endpoints(self):
         self.assertEqual(self.request("/health")[:2], (200, m.HEALTH))

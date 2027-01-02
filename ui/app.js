@@ -1331,17 +1331,18 @@ document.addEventListener('keydown',e=>{
 })
 $('retryNow').onclick=()=>load()
 function sync(s,off=false){$('sync').textContent=s;$('sync').className=off?'off':''}
-async function load(){
+async function load(activityOnly=false){
  if(loading||stopped||!access)return
  if(managing){scheduleRefresh();return}
+ const priorInterval=d?.refreshSeconds
  loading=true
  $('refresh').setAttribute('aria-busy','true')
  $('retryNow').disabled=true
- loadUsage()
+ if(activityOnly!==true)loadUsage()
  try{
  const res=await localRequest('/api/status',{signal:AbortSignal.timeout(15000)});if(!res.ok)throw Error()
  const n=await res.json()
- if(!access||stopped)return
+ if(!access||stopped||(activityOnly===true&&paused))return
  if(failedPolls)toast('已重新连接本地服务')
  failedPolls=0
  $('connectionIssue').hidden=true
@@ -1370,7 +1371,11 @@ async function load(){
   $('connectionIssue').hidden=false
   $('retryInfo').textContent=(d?'当前显示上次记录 · '+stamp(d.now)+' · ':'')+(paused?'刷新已暂停，可手动重试。':'将在 5 秒后重试。')
  }
- finally{loading=false;$('retryNow').disabled=false;$('refresh').removeAttribute('aria-busy');if(access){updateSettings();scheduleRefresh();scheduleUsage()}}
+ finally{loading=false;$('retryNow').disabled=false;$('refresh').removeAttribute('aria-busy');if(access){
+  updateSettings()
+  if(activityOnly!==true||failedPolls||!poll||d?.refreshSeconds<priorInterval){scheduleRefresh();scheduleUsage()}
+  watchActivity()
+ }}
 }
 document.onclick=e=>{
  const act=e.target.closest('[data-action]')
@@ -1409,6 +1414,7 @@ $('pause').onclick=()=>{
  $('pause').textContent=paused?'继续刷新':'暂停刷新'
  if(paused){
   clearTimeout(poll)
+  stopActivityWatch()
   clearTimeout(usageTimer)
   sync('已暂停',true)
  }else load()
@@ -1629,7 +1635,7 @@ async function ask(row,action){
 }
 function dismiss(){
  if(writing)return
- sequence++;ticket=null;managing=false;$('confirmBox').close()
+ sequence++;ticket=null;managing=false;$('confirmBox').close();watchActivity()
 }
 $('confirmBox').oncancel=e=>{e.preventDefault();dismiss()}
 $('cancel').onclick=dismiss
@@ -1774,7 +1780,7 @@ $('findText').oninput=()=>{
 
 // Keep credentials scoped to this browser tab, never in query strings or localStorage.
 const authName='codex-monitor-session'
-let access='',poll,failedPolls=0,notices
+let access='',poll,failedPolls=0,notices,activityWait,activityRetry
 // The backup contains only explicitly listed preferences and session metadata.
 const prefNames=['theme','theme-times','session-sort','usage-channel','chart','chart-period','group','pin-order','language']
 const prefKey=k=>'codex-monitor-'+k
@@ -1814,7 +1820,7 @@ function updateSettings(){
  const issues=formats.filter(([k])=>c[k]).map(([k,title])=>title+' × '+c[k])
  $('compatStatus').dataset.bad=String(!!issues.length)
  $('compatStatus').textContent='Codex CLI · '+(c.versions?.join(', ')||'版本未上报')+' · '+(issues.join(' · ')||(d?.rows?.length?'未检测到格式异常':'暂无可核对的记录'))
- $('cadence').textContent='当前刷新间隔 '+(d?.refreshSeconds||5)+' 秒 · 活跃时 5 秒，空闲时 20 秒。'
+ $('cadence').textContent='定时刷新间隔 '+(d?.refreshSeconds||5)+' 秒 · 会话日志有变化时提前刷新，活跃时每 5 秒、空闲时每 20 秒定时检查。'
  $('backupHint').hidden=!needsReview&&!backupFault
  $('hintText').textContent=backupFault?'本地备份未更新，请检查设置。':'本机有可恢复的设置备份。'
  $('backupStatus').dataset.failed=String(backupFault||needsReview)
@@ -1990,12 +1996,40 @@ $('checkUpdate').onclick=settingsAction(async()=>{
   if(info.newer){$('releasePage').href=info.url;$('releasePage').hidden=false}
  }catch{$('updateStatus').textContent='更新检查失败，请稍后再试。'}
 })
+// Keep the normal resource and usage timers independent from session changes.
+function stopActivityWatch(){
+ clearTimeout(activityRetry)
+ activityWait?.abort()
+ activityWait=null
+}
+async function watchActivity(){
+ if(!access||paused||stopped||loading||failedPolls||managing||document.hidden||
+    activityWait||!Number.isSafeInteger(d?.activityRevision))return
+ clearTimeout(activityRetry)
+ const ctl=activityWait=new AbortController()
+ const revision=d.activityRevision
+ let changed=false,delay=0
+ try{
+  const res=await localRequest('/api/changes',{
+   headers:{'X-Monitor-Revision':String(revision)},
+   signal:AbortSignal.any([ctl.signal,AbortSignal.timeout(16000)])
+  })
+  if(res.status===200)changed=true
+  else if(res.status!==204)delay=5000
+ }catch{delay=5000}
+ if(ctl!==activityWait)return
+ activityWait=null
+ if(!access||paused||stopped||document.hidden)return
+ if(changed&&revision===d?.activityRevision&&!loading&&!managing){
+  await load(true)
+ }else activityRetry=setTimeout(watchActivity,delay||100)
+}
 function scheduleRefresh(){
  clearTimeout(poll)
- if(access&&!paused&&!stopped)poll=setTimeout(load,failedPolls?5000:(d?.refreshSeconds||5)*1000)
+ if(access&&!paused&&!stopped)poll=setTimeout(()=>{poll=null;load()},failedPolls?5000:(d?.refreshSeconds||5)*1000)
 }
 document.addEventListener('visibilitychange',()=>{
- if(document.hidden)clearTimeout(usageTimer)
+ if(document.hidden){clearTimeout(usageTimer);stopActivityWatch()}
  else if(access&&!paused&&!loading)load()
 })
 function serviceStopped(){
@@ -2013,7 +2047,7 @@ function lockPanel(title){
  $('memoryApps').replaceChildren();showMemoryRank({})
  for(const id of ['memoryState','memoryBefore','memoryAfter','memoryDelta','memoryPreview','memoryCapacity'])$(id).textContent=''
  $('connectionIssue').hidden=true;$('retryInfo').textContent=''
- clearTimeout(saveTimer);clearTimeout(poll)
+ clearTimeout(saveTimer);clearTimeout(poll);stopActivityWatch()
  $('settingsBox').close();$('settingsFile').value=''
  backups=null;needsReview=false;backupFault=false;backupRetries=0;saveTimer=null
  for(const id of ['backupStatus','updateStatus','compatStatus','maintenanceNote','cadence'])$(id).replaceChildren()

@@ -9,7 +9,7 @@ from queue import Queue
 import unittest
 from unittest.mock import MagicMock, patch
 
-import desktop
+from monitor import desktop
 
 
 class DesktopTest(unittest.TestCase):
@@ -62,6 +62,14 @@ class DesktopTest(unittest.TestCase):
         self.addCleanup(host.wake.set)
         self.addCleanup(host.stop.set)
         return lines
+
+    def test_late_http_scan_cannot_undo_a_faster_tray_scan(self):
+        newer = {"scanNumber": 4, "reviewRevision": 1, "rows": []}
+        self.host.update(newer)
+        self.host.wake.clear()
+        self.host.update(dict(newer, scanNumber=3))
+        self.assertIs(self.host.latest, newer)
+        self.assertFalse(self.host.wake.is_set())
 
     def test_late_snapshot_cannot_restore_a_reviewed_incident(self):
         current = {"reviewRevision": 2, "rows": []}

@@ -12,7 +12,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
-import build_windows
+from scripts import build_windows
 import monitor as m
 
 eng = m.eng
@@ -44,7 +44,7 @@ def sample():
 
 class ShowcaseTests(unittest.TestCase):
     def test_bilingual_downloads_and_local_artwork(self):
-        root = Path(__file__).resolve().parent
+        root = Path(__file__).resolve().parents[1]
         base = "https://github.com/Qingjing520/codex-monitor/releases/latest/download/"
         assets = {"CodexMonitor.exe", "CodexMonitor-Windows-x64.zip", "SHA256SUMS.txt"}
         for name, sibling, picture in (
@@ -58,7 +58,7 @@ class ShowcaseTests(unittest.TestCase):
                 self.assertEqual(set(re.findall(re.escape(base) + r"([^)\s]+)", doc)), assets)
                 for ref in re.findall(r'(?:src="|href="|\]\()([^")]+)', doc):
                     if not ref.startswith(("https://", "#")):
-                        self.assertTrue((root / ref).is_file(), ref)
+                        self.assertTrue((root / ref).is_dir() if ref.endswith("/") else (root / ref).is_file(), ref)
                 svg = (root / picture).read_text(encoding="utf-8")
                 tree = ET.fromstring(svg)
                 self.assertEqual(tree.tag, "{http://www.w3.org/2000/svg}svg")
@@ -245,7 +245,7 @@ class MaintenanceTests(unittest.TestCase):
         self.assertEqual(original["network"][0]["state"], "波动")
         self.assertEqual(result["network"][0]["codes"]["Timeouts"], 1)
         for path, file in (("/", "index.html"), ("/app.js", "app.js")):
-            translated = en.asset((m.ASSETS / file).read_bytes(), path).decode()
+            translated = en.asset((m.ASSETS / "ui" / file).read_bytes(), path).decode()
             self.assertIsNone(re.search("[一-龥]", translated))
         self.assertEqual(
             en.plan({"message": "正在核对所有会话"})["message"], "Checking all sessions"

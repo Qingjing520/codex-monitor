@@ -27,7 +27,7 @@ from collections import Counter, defaultdict
 
 def load_local_module(name):
     spec = importlib.util.spec_from_file_location(
-        "monitor_" + name, Path(__file__).with_name(name + ".py")
+        "monitor_" + name, Path(__file__).parent / "backend" / (name + ".py")
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -122,12 +122,14 @@ def _event_tail(path, size):
         return bytes(tail)
 
 
-def events(root, path, tid, *, strict=False):
+def events(root, path, tid, *, strict=False, watch=None):
     if not path:
         return None, [], 0, usage.Origin()
     path = history.rollout_path(root, tid, path)
     stat = path.stat()
     revision = (stat.st_mtime_ns, stat.st_size, stat.st_ino, path.suffix)
+    if watch is not None:
+        watch[path] = revision[:2]
     key = (path, tid, strict)
     if key in cache and cache[key][0] == revision:
         return cache[key]
@@ -270,6 +272,7 @@ def collect(
     *,
     power_files=None,
     rollouts=None,
+    watch=None,
     inspection=None,
     compatibility=None,
 ):
@@ -429,7 +432,8 @@ def collect(
             live = pid in procs and ts >= procs[pid] - 2
         try:
             revision, ev, stamp, header = events(
-                root, r["rollout_path"] or "", i, strict=checking
+                root, r["rollout_path"] or "", i, strict=checking,
+                watch=watch if not r["archived"] else None,
             )
         except (ImportError, OSError, ValueError):
             if checking:
@@ -614,7 +618,8 @@ def gpu_loop():
             gpu = list(map(int, result.splitlines()[0].split(b",")))
         except Exception:
             gpu = None
-        time.sleep(30 if last and last.get("refreshSeconds") == 20 else 10)
+        sample = last
+        time.sleep(30 if sample and sample.get("refreshSeconds") == 20 else 10)
 
 
 def claims(warnings):
@@ -775,7 +780,12 @@ def usage_snapshot(now=None):
         return result
 
 
+watched_files = ()
+
+
 def snapshot():
+    global watched_files
+    watch = {}
     now = int(time.time())
     procs = processes()
     warnings = []
@@ -794,6 +804,7 @@ def snapshot():
                     now,
                     warnings,
                     rollouts=rollouts,
+                    watch=watch,
                     compatibility=compatibility,
                 )
             )
@@ -861,6 +872,8 @@ def snapshot():
     compatibility["versions"] = sorted(
         usage.observed_versions.copy(), key=eng.version, reverse=True
     )[:5]
+    # Publish immutable metadata only. Keep paths outside every HTTP response.
+    watched_files = tuple(watch.items())
     memory = psutil.virtual_memory()
     return dict(
         now=now,
@@ -879,15 +892,18 @@ def snapshot():
 
 lock = threading.Lock()
 last = None
+scan_number = 0
 
 
 def current_status():
-    global last
+    global last, scan_number
     search_cache.expire()
     with lock:
         if not last or not 0 <= time.time() - last["now"] < 3:
             last = snapshot()
             last["refreshSeconds"] = eng.interval(last)
+            scan_number += 1
+            last["scanNumber"] = scan_number
         return last
 
 
@@ -1473,6 +1489,25 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.valid():
             return self.send_error(403)
+        if self.path == "/api/changes":
+            if not self.authenticated():
+                return self.send_error(401)
+            value = self.headers.get("X-Monitor-Revision", "")
+            if not re.fullmatch(r"[0-9]{1,18}", value):
+                return self.send_error(400)
+            server = self.server
+            if not server.waiters.acquire(False):
+                return self.reply(b"", "text/plain", 429)
+            try:
+                with server.activity:
+                    server.activity.wait_for(
+                        lambda: server.activity_revision != int(value) or server.activity_stop.is_set(),
+                        timeout=12,
+                    )
+                    changed = server.activity_revision != int(value)
+                return self.reply(b"", "text/plain", 200 if changed else 204)
+            finally:
+                server.waiters.release()
         if self.path == "/api/memory/candidates":
             if not self.authenticated():
                 return self.send_error(401)
@@ -1751,6 +1786,65 @@ class Handler(BaseHTTPRequestHandler):
         threading.Thread(target=self.server.shutdown, daemon=True).start()
 
 
+def newest_threads():
+    # A newly created conversation has no known rollout path yet. Read just
+    # the last inserted identity in each state DB, never the conversation.
+    result = {}
+    for root in stores().values():
+        try:
+            path = dbpath(root, "state")
+            if not path:
+                result[root] = None
+                continue
+            conn = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.04)
+            try:
+                row = conn.execute("select id from threads order by rowid desc limit 1").fetchone()
+                result[root] = (path, row)
+            finally:
+                conn.close()
+        except (OSError, sqlite3.Error, ValueError):
+            continue  # A busy or incompatible store must not block other homes.
+    return result
+
+
+def watch_sessions(stop, changed):
+    """Check open log files without reading their contents or walking directories."""
+    previous = {}
+    offset = 0
+    next_db = earliest = 0
+    pending = False
+    while not stop.is_set():
+        now = time.monotonic()
+        if now >= next_db:
+            next_db = now + 0.95
+            try:
+                current = newest_threads()
+                if any(root in previous and previous[root] != item for root, item in current.items()):
+                    pending = True
+                previous.update(current)
+            except (OSError, sqlite3.Error, RuntimeError, ValueError):
+                pass  # The regular full scan reports unavailable stores.
+        files = watched_files
+        if files and not pending and now >= earliest:
+            # Limit work per tick even for very large session collections.
+            for _ in range(min(128, len(files))):
+                path, stamp = files[offset % len(files)]
+                offset += 1
+                try:
+                    stat = path.stat()
+                    if (stat.st_mtime_ns, stat.st_size) == stamp:
+                        continue
+                except OSError:
+                    pass
+                pending = True
+                break
+        if pending and now >= earliest:
+            changed()
+            pending = False
+            earliest = time.monotonic() + 0.60
+        stop.wait(0.32)
+
+
 class LocalMonitor(ThreadingHTTPServer):
     # WinSock's SO_REUSEADDR permits multiple listeners on one port.
     allow_reuse_address = False
@@ -1768,6 +1862,11 @@ class LocalMonitor(ThreadingHTTPServer):
         self.acknowledgements = {}
         self.review_revision = 0
         self.panel_seen = threading.Event()
+        self.activity = threading.Condition()
+        self.activity_revision = 0
+        self.activity_stop = threading.Event()
+        self.activity_thread = None
+        self.waiters = threading.BoundedSemaphore(8)
         self.opening_until = 0
         self.access_token = secrets.token_urlsafe(32)
         self.started = time.time()
@@ -1778,11 +1877,35 @@ class LocalMonitor(ThreadingHTTPServer):
         self.power.report_path = TICKET_DIR / f"last-plan-{self.server_port}.json"
         self.power.report = power.read_report(self.power.report_path)
 
+    def start_activity_watch(self):
+        if self.activity_thread is None:
+            self.activity_thread = threading.Thread(
+                target=watch_sessions, args=(self.activity_stop, self.activity_changed),
+                name="session-changes", daemon=True
+            )
+            self.activity_thread.start()
+
+    def activity_changed(self):
+        global last
+        # One cache invalidation shared by tray, mini and authenticated panels.
+        with lock:
+            last = None
+            with self.activity:
+                self.activity_revision += 1
+                self.activity.notify_all()
+        if self.desktop and not self.desktop.stop.is_set():
+            self.desktop.wake.set()
+        elif self.shell and self.shell.child:
+            self.shell.update(self.display_status())
+
     def display_status(self):
+        # Read before the scan. An event during a scan must trigger another check.
+        activity_id = self.activity_revision
         snapshot = current_status()
         with self.backups.lock:
             markers, revision = self.acknowledgements, self.review_revision
         return dict(tray.for_display(snapshot, markers), reviewRevision=revision,
+                    activityRevision=activity_id,
                     memoryAvailable=self.memory.supported())
 
     def review_incident(self, req):
@@ -1873,6 +1996,11 @@ class LocalMonitor(ThreadingHTTPServer):
         super().shutdown()
 
     def server_close(self):
+        self.activity_stop.set()
+        with self.activity:
+            self.activity.notify_all()
+        if self.activity_thread:
+            self.activity_thread.join(1)
         self.power.cancel(close=True)
         super().server_close()
 
@@ -1930,7 +2058,7 @@ def main(args):
 
         ctypes.windll.kernel32.SetDllDirectoryW(None)
     required = [name for name, _ in PUBLIC_ASSETS.values()]
-    required.extend(f"tray-{key}.ico" for key in tray.BADGES)
+    required.extend(("" if FROZEN else "icons/") + f"tray-{key}.ico" for key in tray.BADGES)
     if not all((ASSETS / name).is_file() for name in required):
         raise FileNotFoundError("Missing monitor assets")
     if options.check:
@@ -1980,6 +2108,7 @@ def main(args):
                 server.set_language(server.backups.state())
             except OSError:
                 pass
+            server.start_activity_watch()
             server.desktop.start()
         try:
             if options.browser:
